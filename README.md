@@ -148,6 +148,32 @@ fclose($handle);
 - Leave the project out to add the media to the team without a project.
 - The upload needs the `media:write` scope.
 
+### Resume an upload
+
+Store `$upload->getMediaId()` when the upload starts. To continue the upload in another process, build it again for
+the same file and call `resume()`:
+
+```php
+$handle = fopen($path, 'r');
+$upload = new MediaFileUpload($apiClient, $teamId, new InitMediaIngestRequest('clip.mp4', filesize($path), $projectId), $handle);
+
+$upload->resume($storedMediaId);
+$status = $upload->upload();
+fclose($handle);
+```
+
+- `resume()` asks elevate.io which parts it holds. `upload()` then sends the file on from the first part that
+  elevate.io lacks, and `getProgress()` returns the offset of that part.
+- When elevate.io holds the whole file, `upload()` only completes the ingest and returns its status.
+- Open a remote stream again from its first byte to resume. The upload reads past the parts that elevate.io holds,
+  so it downloads those bytes again.
+- When a call of `resume()` or `upload()` throws a `TransportException`, call it again.
+- A part URL expires after some hours. The upload then requests fresh URLs and sends the chunk again.
+- `resume()` throws an `ApiException` where `isNotResumable()` is true when elevate.io no longer holds the upload, or
+  the ingest is already complete. Read the ingest status to tell the two apart. See [Errors](#errors).
+
+### Follow the ingest
+
 elevate.io processes the file after the upload. Store the media id, then read the status until the ingest ends:
 
 ```php
@@ -216,7 +242,7 @@ Every exception implements `Elevate\Exception\ElevateException`.
 | Exception | Meaning | Action |
 | --- | --- | --- |
 | `TokenRequestException` | elevate.io refused the token request. `error` holds the OAuth2 error code and `statusCode` the HTTP status. | <ul><li>`isInvalidGrant()` on a refresh: the connection is revoked. Discard the refresh token and offer a reconnect.</li></ul> |
-| `ApiException` | The API refused the request. `errorCode` holds the error code and `statusCode` the HTTP status. | <ul><li>`isNotGranted()`: the connection does not cover the resource, or the user revoked it. Keep the refresh token until a refresh fails with `isInvalidGrant()`.</li><li>`isPlanNotEligible()`: tell the user and keep the refresh token.</li><li>`isInvalidToken()`: report it to elevate.io.</li><li>Show `actionUrl` to the user when it is set.</li></ul> |
+| `ApiException` | The API refused the request. `errorCode` holds the error code and `statusCode` the HTTP status. | <ul><li>`isNotGranted()`: the connection does not cover the resource, or the user revoked it. Keep the refresh token until a refresh fails with `isInvalidGrant()`.</li><li>`isPlanNotEligible()`: tell the user and keep the refresh token.</li><li>`isInvalidToken()`: report it to elevate.io.</li><li>`isNotResumable()`: read the ingest status. When it stays `AWAITING_UPLOAD`, start a new upload of the whole file.</li><li>Show `actionUrl` to the user when it is set.</li></ul> |
 | `ValidationException` | The request is invalid. `errors` holds the `path` and the `code` of each invalid part. | Correct the request. |
 | `TransportException` | The request failed in transit, or elevate.io failed with a status of 500 or more. `statusCode` holds the HTTP status, or null without a response. | <ul><li>Retry an API call that reads with backoff. A call that writes may have taken effect: check before sending it again.</li><li>Retry a refresh within 60 seconds, with the same refresh token.</li><li>Do not retry a code exchange: start a new authorization.</li></ul> |
 | `UnexpectedResponseException` | The SDK cannot read the response. `statusCode` holds the HTTP status. | Report it to elevate.io. |
