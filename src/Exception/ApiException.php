@@ -54,4 +54,14 @@ final class ApiException extends \RuntimeException implements ElevateException
     {
         return 'PLAN_NOT_ELIGIBLE' === $this->errorCode;
     }
+
+    /**
+     * The upload cannot resume: the storage no longer holds it, or the ingest is already complete. Read the ingest
+     * status to tell the two apart. A complete ingest leaves `AWAITING_UPLOAD` within moments. When the status stays
+     * `AWAITING_UPLOAD`, start a new ingest and upload the whole file.
+     */
+    public function isNotResumable(): bool
+    {
+        return 'INGEST_NOT_RESUMABLE' === $this->errorCode;
+    }
 }

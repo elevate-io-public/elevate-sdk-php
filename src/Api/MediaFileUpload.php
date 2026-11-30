@@ -6,6 +6,7 @@ namespace Elevate\Api;
 
 use Elevate\Api\Model\CompletedPart;
 use Elevate\Api\Model\CompleteMediaIngestRequest;
+use Elevate\Api\Model\CreateMediaIngestPartUrlsRequest;
 use Elevate\Api\Model\InitMediaIngestRequest;
 use Elevate\Api\Model\MediaIngestStatus;
 use Elevate\Api\Model\PartUrl;
@@ -19,6 +20,7 @@ use Elevate\Http\FileRange;
 use Elevate\Http\HttpClient;
 use Elevate\Http\HttpClientException;
 use Elevate\Http\Request;
+use Elevate\Http\Response;
 
 /**
  * Uploads one file into a team, chunk by chunk.
@@ -26,6 +28,9 @@ use Elevate\Http\Request;
  * Call `upload()`. To act between two chunks, call `nextChunk()` until it returns the status of the ingest in its
  * place. elevate.io then processes the file: poll
  * `$apiClient->media->getMediaIngestStatus()` until the status is COMPLETED or FAILED.
+ *
+ * To continue an upload in another process, store `getMediaId()`. Build the upload again with the same file, call
+ * `resume()` with the stored media id, then call `upload()` as before.
  *
  * The upload reads each chunk from the file as it sends it, so PHP does not hold a chunk in memory. From a file that
  * does not seek, such as a remote stream, it first copies each chunk into a temporary stream, which PHP keeps on disk.
@@ -43,6 +48,7 @@ final class MediaFileUpload
     /** @var resource|null the bytes of the chunk in hand, copied from a file that does not seek */
     private mixed $buffer = null;
     private int $bufferedBytes = 0;
+    private int $bytesToSkip = 0;
     /** @var int<1, max> */
     private int $chunkSize = 1;
     private int $chunkCount = 0;
@@ -97,11 +103,71 @@ final class MediaFileUpload
     }
 
     /**
-     * Returns the number of bytes that the storage holds.
+     * Returns the offset of the next byte to send.
      */
     public function getProgress(): int
     {
         return $this->progress;
+    }
+
+    /**
+     * Continues the upload of the media, in place of starting an ingest: it asks elevate.io which parts the storage
+     * holds, and `nextChunk()` then sends the chunks from the first that the storage lacks. When a call throws, the
+     * upload has not started: call `resume()` again.
+     *
+     * A file that does not seek stands at its first byte: `nextChunk()` reads past the chunks that the storage holds.
+     *
+     * @throws ApiException                `isNotResumable()` when the storage no longer holds the upload, or the ingest is
+     *                                     already complete
+     * @throws ValidationException         the file has another size than the upload: its number of parts differs, or the
+     *                                     storage holds a part before the offset with another size; `errors` names
+     *                                     `sizeBytes`
+     * @throws TokenRequestException
+     * @throws TransportException
+     * @throws UnexpectedResponseException
+     * @throws \LogicException             the upload has started
+     */
+    public function resume(string $mediaId): void
+    {
+        if (null !== $this->mediaId) {
+            throw new \LogicException('The upload has started.');
+        }
+        $held = $this->apiClient->media->listMediaIngestParts($this->teamId, $mediaId);
+        $size = $this->request->sizeBytes;
+        $chunkSize = $held->maxChunkSizeBytes;
+        $chunkCount = $held->chunkCount;
+        if ($chunkSize < 1) {
+            throw new UnexpectedResponseException('The API returned a chunk size below one byte.', 200);
+        }
+        if ($chunkCount !== intdiv($size - 1, $chunkSize) + 1) {
+            throw self::sizeMismatch();
+        }
+
+        $heldParts = [];
+        foreach ($held->parts as $part) {
+            $heldParts[$part->partNumber] = $part;
+        }
+        $lastSize = $size - ($chunkCount - 1) * $chunkSize;
+        $parts = [];
+        // Counts the parts from the first up to the first that the storage lacks: the upload sends the file on from one
+        // offset.
+        for ($partNumber = 1; isset($heldParts[$partNumber]); ++$partNumber) {
+            if ($heldParts[$partNumber]->sizeBytes !== ($partNumber < $chunkCount ? $chunkSize : $lastSize)) {
+                throw self::sizeMismatch();
+            }
+            $parts[] = new CompletedPart($partNumber, $heldParts[$partNumber]->eTag);
+        }
+
+        // Requests the URLs before it keeps any state: a call that throws leaves the upload ready for another call.
+        $partUrls = \count($parts) === $chunkCount ? [] : $this->requestPartUrls($mediaId, \count($parts) + 1, $chunkCount);
+
+        $this->mediaId = $mediaId;
+        $this->chunkSize = $chunkSize;
+        $this->chunkCount = $chunkCount;
+        $this->parts = $parts;
+        $this->progress = min($size, \count($parts) * $chunkSize);
+        $this->bytesToSkip = $this->seeks ? 0 : $this->progress;
+        $this->keepPartUrls($partUrls);
     }
 
     /**
@@ -127,13 +193,13 @@ final class MediaFileUpload
         if ($this->isComplete) {
             throw new \LogicException('The upload is complete.');
         }
-        // Sends no chunk when the storage holds them all: this call follows a failed completion or a failed read of the
-        // status, and elevate.io accepts a second completion.
+        // Sends no chunk when the storage holds them all: this call follows `resume()`, a failed completion or a failed
+        // read of the status, and elevate.io accepts a second completion.
         if (\count($this->parts) < $this->chunkCount) {
             $partNumber = \count($this->parts) + 1;
             $offset = ($partNumber - 1) * $this->chunkSize;
             $length = min($this->chunkSize, $this->request->sizeBytes - $offset);
-            $this->parts[] = new CompletedPart($partNumber, $this->send($partNumber, $this->chunk($offset, $length, $partNumber === $this->chunkCount)));
+            $this->parts[] = new CompletedPart($partNumber, $this->send($mediaId, $partNumber, $this->chunk($offset, $length, $partNumber === $this->chunkCount)));
             $this->progress = $offset + $length;
             $this->buffer = null;
             $this->bufferedBytes = 0;
@@ -184,6 +250,14 @@ final class MediaFileUpload
         if ($this->seeks) {
             return new FileRange($this->file, $offset, $length);
         }
+        // Reads past the chunks that the storage holds: a resumed upload starts at the first byte of the file.
+        while ($this->bytesToSkip > 0) {
+            $skipped = \strlen((string) fread($this->file, min($this->bytesToSkip, 1_048_576)));
+            if (0 === $skipped) {
+                throw self::sizeMismatch();
+            }
+            $this->bytesToSkip -= $skipped;
+        }
         // Copies the chunk out of a file that does not seek: a call after a failure sends the same bytes again.
         $this->buffer ??= fopen('php://temp', 'w+') ?: throw new \RuntimeException('PHP opened no temporary stream.');
         fseek($this->buffer, 0, \SEEK_END);
@@ -197,6 +271,24 @@ final class MediaFileUpload
         return new FileRange($this->buffer, 0, $length);
     }
 
+    /**
+     * @return list<PartUrl>
+     */
+    private function requestPartUrls(string $mediaId, int $from, int $to): array
+    {
+        return $this->apiClient->media->createMediaIngestPartUrls($this->teamId, $mediaId, new CreateMediaIngestPartUrlsRequest($from, $to))->partUrls;
+    }
+
+    /**
+     * @param list<PartUrl> $partUrls
+     */
+    private function keepPartUrls(array $partUrls): void
+    {
+        foreach ($partUrls as $partUrl) {
+            $this->partUrls[$partUrl->partNumber] = $partUrl;
+        }
+    }
+
     private function start(): string
     {
         $ingest = $this->apiClient->media->initMediaIngest($this->teamId, $this->request);
@@ -208,9 +300,7 @@ final class MediaFileUpload
         }
         $this->chunkSize = $ingest->maxChunkSizeBytes;
         $this->chunkCount = $ingest->chunkCount;
-        foreach ($ingest->partUrls as $partUrl) {
-            $this->partUrls[$partUrl->partNumber] = $partUrl;
-        }
+        $this->keepPartUrls($ingest->partUrls);
 
         return $this->mediaId = $ingest->mediaId;
     }
@@ -218,16 +308,9 @@ final class MediaFileUpload
     /**
      * @return string the ETag that the storage gives the part
      */
-    private function send(int $partNumber, FileRange $chunk): string
+    private function send(string $mediaId, int $partNumber, FileRange $chunk): string
     {
-        $partUrl = $this->partUrls[$partNumber] ?? throw new UnexpectedResponseException(\sprintf('The API returned no URL for part %d.', $partNumber));
-        $headers = array_map(static fn (array $values): string => implode(', ', $values), $partUrl->headers);
-        try {
-            $response = $this->httpClient->send(new Request($partUrl->method, $partUrl->url, $headers, file: $chunk));
-        } catch (HttpClientException $exception) {
-            // Leaves the cause out of the chain: its trace holds the request, which carries the signed URL.
-            throw new TransportException(\sprintf('The upload of part %d failed in transit: %s (%s).', $partNumber, $exception->getMessage(), $exception::class));
-        }
+        $response = $this->put($partNumber, $chunk);
 
         $statusCode = $response->statusCode;
         if ($statusCode >= 500) {
@@ -242,5 +325,17 @@ final class MediaFileUpload
         }
 
         return $eTag;
+    }
+
+    private function put(int $partNumber, FileRange $chunk): Response
+    {
+        $partUrl = $this->partUrls[$partNumber] ?? throw new UnexpectedResponseException(\sprintf('The API returned no URL for part %d.', $partNumber));
+        $headers = array_map(static fn (array $values): string => implode(', ', $values), $partUrl->headers);
+        try {
+            return $this->httpClient->send(new Request($partUrl->method, $partUrl->url, $headers, file: $chunk));
+        } catch (HttpClientException $exception) {
+            // Leaves the cause out of the chain: its trace holds the request, which carries the signed URL.
+            throw new TransportException(\sprintf('The upload of part %d failed in transit: %s (%s).', $partNumber, $exception->getMessage(), $exception::class));
+        }
     }
 }
