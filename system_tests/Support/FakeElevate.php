@@ -11,13 +11,15 @@ use Firebase\JWT\JWT;
 use Firebase\JWT\Key;
 
 /**
- * Stands in for elevate.io: the token endpoint and the API.
+ * Stands in for elevate.io: the token endpoint, the API and the storage that takes the parts of an ingest.
  *
  * - The API side follows the specification. It checks each request against the specification and builds each
  *   response from the response schema. It answers 400 to a value that a schema refuses, and throws a
  *   ContractViolation at a request that the specification does not describe.
  * - The token endpoint has no specification. It follows OAuth2 with PKCE and `private_key_jwt`, with a rotating
  *   refresh token.
+ * - The storage has no specification. It takes a part as the part URL of the ingest describes it, and throws a
+ *   ContractViolation at any other request.
  * - The error codes of a 400 response name the schema keyword that the value fails. They are not the codes of
  *   elevate.io.
  */
@@ -27,6 +29,9 @@ final readonly class FakeElevate
     // refreshes again with the same token.
     public const int REFRESH_GRACE_SECONDS = 60;
     public const string TEAM_NAME = 'Newsroom';
+    public const string FAILURE_MESSAGE = 'The fake failed the ingest.';
+    public const string FAILURE_ACTION_URL = 'https://elevate.example.test/resolve';
+    private const string STORAGE_PATH = '/storage/';
 
     public function __construct(
         private State $state,
@@ -41,8 +46,9 @@ final readonly class FakeElevate
     {
         return match (true) {
             $request->url === $this->state->tokenUrl() => $this->token($request),
+            str_starts_with($request->url, $this->state->url.self::STORAGE_PATH) => $this->part($request),
             str_starts_with($request->url, $this->state->url.'/') => $this->api($request),
-            default => throw new ContractViolation(\sprintf('The request addresses %s, which is neither the token endpoint nor the API.', $request->url)),
+            default => throw new ContractViolation(\sprintf('The request addresses %s, which is not the token endpoint, the storage or the API.', $request->url)),
         };
     }
 
@@ -190,6 +196,11 @@ final readonly class FakeElevate
             return $this->respond($operation, 403, ['code' => 'INTEGRATOR_NOT_GRANTED']);
         }
 
+        $mediaId = $pathParameters['mediaId'] ?? null;
+        if (null !== $mediaId && $teamId !== ($this->state->ingests[$mediaId]['teamId'] ?? null)) {
+            return $this->respond($operation, 404, ['code' => 'NOT_FOUND']);
+        }
+
         parse_str((string) parse_url($relative, \PHP_URL_QUERY), $query);
         $body = json_decode($request->body);
         $statusCode = $this->specification->successStatus($operation);
@@ -216,9 +227,8 @@ final readonly class FakeElevate
     private function handle(Operation $operation, ?string $grantId, array $pathParameters, array $query, ?\stdClass $body, ?array $example): ?array
     {
         $teamId = $pathParameters['teamId'] ?? '';
-        if (isset($example['mediaId'])) {
-            $example['mediaId'] = $pathParameters['mediaId'] ?? $this->uuid();
-        }
+        $mediaId = $pathParameters['mediaId'] ?? '';
+        $ingest = $this->state->ingests[$mediaId] ?? null;
 
         switch ($operation->id) {
             case 'getTeam':
@@ -245,6 +255,72 @@ final readonly class FakeElevate
                     'items' => array_map(static fn (array $project): array => ['project' => $project] + $item, $page),
                     'hasMoreAfter' => $hasMoreAfter,
                 ] + ($hasMoreAfter ? ['nextCursor' => (string) $next] : []) + ($example ?? []);
+            case 'initMediaIngest':
+                $mediaId = $this->uuid();
+                $ingest = [
+                    'teamId' => $teamId,
+                    'sizeBytes' => \is_int($body?->sizeBytes) ? $body->sizeBytes : 0,
+                    'chunkSize' => $this->state->chunkSize,
+                    'status' => 'AWAITING_UPLOAD',
+                    'progress' => 0.0,
+                    'parts' => [],
+                ];
+                $this->state->ingests[$mediaId] = $ingest;
+
+                return [
+                    'mediaId' => $mediaId,
+                    'maxChunkSizeBytes' => $ingest['chunkSize'],
+                    'chunkCount' => self::chunkCount($ingest),
+                    'partUrls' => $this->partUrls($mediaId, 1, self::chunkCount($ingest)),
+                ];
+            case 'createMediaIngestPartUrls':
+                \assert(null !== $ingest);
+
+                return ['partUrls' => $this->partUrls(
+                    $mediaId,
+                    \is_int($body?->chunkFrom) ? $body->chunkFrom : 1,
+                    min(\is_int($body?->chunkTo) ? $body->chunkTo : 1, self::chunkCount($ingest)),
+                )];
+            case 'listMediaIngestParts':
+                \assert(null !== $ingest);
+                ksort($ingest['parts']);
+
+                return [
+                    'maxChunkSizeBytes' => $ingest['chunkSize'],
+                    'chunkCount' => self::chunkCount($ingest),
+                    'parts' => array_map(
+                        static fn (int $partNumber, array $part): array => ['partNumber' => $partNumber] + $part,
+                        array_keys($ingest['parts']),
+                        $ingest['parts'],
+                    ),
+                ];
+            case 'completeMediaIngest':
+                \assert(null !== $ingest);
+                $sent = [];
+                foreach (\is_array($body?->parts) ? $body->parts : [] as $part) {
+                    if ($part instanceof \stdClass && \is_int($part->partNumber) && \is_string($part->eTag)) {
+                        $sent[$part->partNumber] = $part->eTag;
+                    }
+                }
+                ksort($sent);
+                ksort($ingest['parts']);
+                if ($sent !== array_map(static fn (array $part): string => $part['eTag'], $ingest['parts'])) {
+                    throw new ContractViolation('The request of completeMediaIngest does not name the parts that the storage holds, each with its ETag.');
+                }
+                if (\count($sent) !== self::chunkCount($ingest)) {
+                    throw new ContractViolation('The request of completeMediaIngest comes before the storage holds every part.');
+                }
+                $this->state->ingests[$mediaId]['status'] = 'INGESTING';
+
+                return $example;
+            case 'getMediaIngestStatus':
+                \assert(null !== $ingest);
+
+                return ['mediaId' => $mediaId, 'status' => $ingest['status']] + match ($ingest['status']) {
+                    'INGESTING' => ['progressPercentage' => $ingest['progress']],
+                    'FAILED' => ['failure' => ['code' => 'INGEST_FAILED', 'message' => self::FAILURE_MESSAGE, 'actionUrl' => self::FAILURE_ACTION_URL]],
+                    default => [],
+                };
             case 'revokeGrant':
                 $this->state->grants[(string) $grantId]['revoked'] = true;
 
@@ -252,6 +328,95 @@ final readonly class FakeElevate
             default:
                 return $example;
         }
+    }
+
+    /**
+     * Takes a part as the storage does: a request without the access token, with the headers of the part URL.
+     */
+    private function part(Request $request): Response
+    {
+        $path = (string) parse_url(substr($request->url, \strlen($this->state->url)), \PHP_URL_PATH);
+        if (1 !== preg_match('#^'.self::STORAGE_PATH.'([^/]+)/(\d+)$#', $path, $match)) {
+            throw new ContractViolation('The part request addresses a URL that the fake did not return.');
+        }
+        [, $mediaId, $partNumber] = $match;
+        $partNumber = (int) $partNumber;
+        $ingest = $this->state->ingests[$mediaId] ?? null;
+        if (null === $ingest || $partNumber < 1 || $partNumber > self::chunkCount($ingest)) {
+            throw new ContractViolation('The part request names a part that the ingest does not have.');
+        }
+        if ('PUT' !== $request->method) {
+            throw new ContractViolation('The part request does not use the method of the part URL.');
+        }
+        if (null !== self::header($request, 'Authorization')) {
+            throw new ContractViolation('The part request carries an Authorization header.');
+        }
+        foreach ($this->partHeaders($ingest, $partNumber) as $name => $values) {
+            if (implode(', ', $values) !== self::header($request, $name)) {
+                throw new ContractViolation(\sprintf('The part request has another "%s" header than the part URL.', $name));
+            }
+        }
+        if ('AWAITING_UPLOAD' !== $ingest['status']) {
+            throw new ContractViolation('The part request comes after the ingest is complete.');
+        }
+        if (\strlen($request->body) !== self::partSize($ingest, $partNumber)) {
+            throw new ContractViolation(\sprintf('The part %d has %d bytes, and the ingest expects %d.', $partNumber, \strlen($request->body), self::partSize($ingest, $partNumber)));
+        }
+
+        $eTag = '"'.md5($request->body).'"';
+        $this->state->ingests[$mediaId]['parts'][$partNumber] = ['eTag' => $eTag, 'sizeBytes' => \strlen($request->body)];
+
+        return new Response(200, ['ETag' => $eTag], '');
+    }
+
+    /**
+     * @return list<array{partNumber: int, url: string, method: string, headers: array<string, list<string>>}>
+     */
+    private function partUrls(string $mediaId, int $from, int $to): array
+    {
+        $ingest = $this->state->ingests[$mediaId];
+        $partUrls = [];
+        for ($partNumber = $from; $partNumber <= $to; ++$partNumber) {
+            $partUrls[] = [
+                'partNumber' => $partNumber,
+                'url' => $this->state->url.self::STORAGE_PATH.$mediaId.'/'.$partNumber,
+                'method' => 'PUT',
+                'headers' => $this->partHeaders($ingest, $partNumber),
+            ];
+        }
+
+        return $partUrls;
+    }
+
+    /**
+     * Returns the headers that the storage signs into a part URL.
+     *
+     * @param array{sizeBytes: int, chunkSize: int} $ingest
+     *
+     * @return array<string, list<string>>
+     */
+    private function partHeaders(array $ingest, int $partNumber): array
+    {
+        return [
+            'Content-Length' => [(string) self::partSize($ingest, $partNumber)],
+            'Host' => [substr($this->state->url, \strlen('http://'))],
+        ];
+    }
+
+    /**
+     * @param array{sizeBytes: int, chunkSize: int} $ingest
+     */
+    private static function partSize(array $ingest, int $partNumber): int
+    {
+        return $partNumber === self::chunkCount($ingest) ? $ingest['sizeBytes'] - ($partNumber - 1) * $ingest['chunkSize'] : $ingest['chunkSize'];
+    }
+
+    /**
+     * @param array{sizeBytes: int, chunkSize: int} $ingest
+     */
+    private static function chunkCount(array $ingest): int
+    {
+        return max(1, intdiv($ingest['sizeBytes'] + $ingest['chunkSize'] - 1, $ingest['chunkSize']));
     }
 
     /**

@@ -134,6 +134,47 @@ final class FakeElevateServer implements Clock
     }
 
     /**
+     * Gives every part of a new ingest, except the last, this size.
+     */
+    public function useChunkSize(int $bytes): void
+    {
+        $this->change(static function (State $state) use ($bytes): void {
+            $state->chunkSize = $bytes;
+        });
+    }
+
+    /**
+     * Acts as the storage that received every part of the ingest.
+     */
+    public function holdEveryPart(string $mediaId): void
+    {
+        $this->change(static function (State $state) use ($mediaId): void {
+            $ingest = $state->ingests[$mediaId];
+            for ($partNumber = 1, $left = $ingest['sizeBytes']; $left > 0; ++$partNumber, $left -= $ingest['chunkSize']) {
+                $state->ingests[$mediaId]['parts'][$partNumber] = ['eTag' => 'etag-'.$partNumber, 'sizeBytes' => min($left, $ingest['chunkSize'])];
+            }
+        });
+    }
+
+    /**
+     * Acts as elevate.io processing the file: the ingest reaches the status, at the progress while it is INGESTING.
+     */
+    public function moveIngest(string $mediaId, string $status, float $progress = 0.0): void
+    {
+        $this->change(static function (State $state) use ($mediaId, $status, $progress): void {
+            $state->ingests[$mediaId] = ['status' => $status, 'progress' => $progress] + $state->ingests[$mediaId];
+        });
+    }
+
+    /**
+     * @return array<int, array{eTag: string, sizeBytes: int}> the parts that the storage holds for the ingest, by part number
+     */
+    public function parts(string $mediaId): array
+    {
+        return $this->state()->ingests[$mediaId]['parts'];
+    }
+
+    /**
      * Loses the response to the next request in transit: the fake handles the request, and the server closes the
      * connection before the whole response.
      */

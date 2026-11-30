@@ -26,6 +26,7 @@ use Elevate\Api\Model\MediaIngestStatus;
 use Elevate\Api\Model\PartUrl;
 use Elevate\Api\Model\ProjectRole;
 use Elevate\Api\Model\UploadedPart;
+use Elevate\SystemTests\Support\FakeElevate;
 use Elevate\SystemTests\Support\Specification;
 
 final class OperationsTest extends SystemTestCase
@@ -45,27 +46,38 @@ final class OperationsTest extends SystemTestCase
             'e' => new ColourTagValue('colour', '#00ff7f'),
             'f' => new CoordinatesTagValue('coordinates', new Coordinates(51.5, -0.12)),
         ]));
-        $urls = $apiClient->media->createMediaIngestPartUrls(self::TEAM_ID, $ingest->mediaId, new CreateMediaIngestPartUrlsRequest(1, 10_000));
+        $urls = $apiClient->media->createMediaIngestPartUrls(self::TEAM_ID, $ingest->mediaId, new CreateMediaIngestPartUrlsRequest(2, 10_000));
+        $this->elevate->holdEveryPart($ingest->mediaId);
         $parts = $apiClient->media->listMediaIngestParts(self::TEAM_ID, $ingest->mediaId);
-        $apiClient->media->completeMediaIngest(self::TEAM_ID, $ingest->mediaId, new CompleteMediaIngestRequest([
-            new CompletedPart($parts->parts[0]->partNumber, $parts->parts[0]->eTag),
-        ]));
-        $status = $apiClient->media->getMediaIngestStatus(self::TEAM_ID, $ingest->mediaId);
+        $apiClient->media->completeMediaIngest(self::TEAM_ID, $ingest->mediaId, new CompleteMediaIngestRequest(array_map(
+            static fn (UploadedPart $part): CompletedPart => new CompletedPart($part->partNumber, $part->eTag),
+            $parts->parts,
+        )));
+        $this->elevate->moveIngest($ingest->mediaId, IngestStatus::Ingesting->value, 42.5);
+        $ingesting = $apiClient->media->getMediaIngestStatus(self::TEAM_ID, $ingest->mediaId);
+        $this->elevate->moveIngest($ingest->mediaId, IngestStatus::Failed->value);
+        $failed = $apiClient->media->getMediaIngestStatus(self::TEAM_ID, $ingest->mediaId);
         $apiClient->auth->revokeGrant();
 
-        // The fake numbers the integers of a response from 1, adds a half to a number and names each string after its
-        // property.
-        $partUrl = static fn (int $partNumber): PartUrl => new PartUrl($partNumber, 'https://elevate.example.test/url', 'PUT', ['key' => ['headers']]);
-        $expectedStatus = new MediaIngestStatus(
-            $ingest->mediaId,
-            IngestStatus::AwaitingUpload->value,
-            1.5,
-            new IngestFailure(IngestFailureCode::IngestFailed->value, 'message', 'https://elevate.example.test/actionUrl'),
+        $partUrl = fn (int $partNumber): PartUrl => new PartUrl(
+            $partNumber,
+            \sprintf('%s/storage/%s/%d', $this->elevate->url, $ingest->mediaId, $partNumber),
+            'PUT',
+            ['Content-Length' => [3 === $partNumber ? '2000000000' : '5000000000'], 'Host' => [substr($this->elevate->url, \strlen('http://'))]],
         );
-        self::assertEquals(new InitMediaIngestResponse($ingest->mediaId, 1, 2, [$partUrl(3)]), $ingest);
-        self::assertEquals(new CreateMediaIngestPartUrlsResponse([$partUrl(1)]), $urls);
-        self::assertEquals(new ListMediaIngestPartsResponse(1, 2, [new UploadedPart(3, 'eTag', 4)]), $parts);
-        self::assertEquals($expectedStatus, $status);
+        self::assertEquals(new InitMediaIngestResponse($ingest->mediaId, 5_000_000_000, 3, [$partUrl(1), $partUrl(2), $partUrl(3)]), $ingest);
+        self::assertEquals(new CreateMediaIngestPartUrlsResponse([$partUrl(2), $partUrl(3)]), $urls);
+        self::assertEquals(new ListMediaIngestPartsResponse(5_000_000_000, 3, [
+            new UploadedPart(1, 'etag-1', 5_000_000_000),
+            new UploadedPart(2, 'etag-2', 5_000_000_000),
+            new UploadedPart(3, 'etag-3', 2_000_000_000),
+        ]), $parts);
+        self::assertEquals(new MediaIngestStatus($ingest->mediaId, IngestStatus::Ingesting->value, 42.5), $ingesting);
+        self::assertEquals(new MediaIngestStatus($ingest->mediaId, IngestStatus::Failed->value, null, new IngestFailure(
+            IngestFailureCode::IngestFailed->value,
+            FakeElevate::FAILURE_MESSAGE,
+            FakeElevate::FAILURE_ACTION_URL,
+        )), $failed);
 
         $team = '/v1/teams/'.self::TEAM_ID;
         $media = $team.'/media/'.$ingest->mediaId;
@@ -86,9 +98,14 @@ final class OperationsTest extends SystemTestCase
                     'f' => ['type' => 'coordinates', 'value' => ['latitude' => 51.5, 'longitude' => -0.12]],
                 ],
             ]],
-            ['POST', $media.'/ingest-part-urls', [], ['chunkFrom' => 1, 'chunkTo' => 10_000]],
+            ['POST', $media.'/ingest-part-urls', [], ['chunkFrom' => 2, 'chunkTo' => 10_000]],
             ['GET', $media.'/ingest-parts', [], null],
-            ['POST', $media.'/ingest-complete', [], ['parts' => [['partNumber' => 3, 'eTag' => 'eTag']]]],
+            ['POST', $media.'/ingest-complete', [], ['parts' => [
+                ['partNumber' => 1, 'eTag' => 'etag-1'],
+                ['partNumber' => 2, 'eTag' => 'etag-2'],
+                ['partNumber' => 3, 'eTag' => 'etag-3'],
+            ]]],
+            ['GET', $media.'/ingest-status', [], null],
             ['GET', $media.'/ingest-status', [], null],
             ['POST', '/v1/auth/revoke-grant', [], null],
         ], array_map(self::sent(...), \array_slice($this->elevate->requests(), 1)));

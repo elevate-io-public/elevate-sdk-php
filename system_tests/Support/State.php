@@ -34,6 +34,14 @@ final class State
     /** @var array<string, list<array{id: string, name: string}>> the projects by team id */
     public array $projects = [];
 
+    /**
+     * @var array<string, array{teamId: string, sizeBytes: int, chunkSize: int, status: string, progress: float, parts: array<int, array{eTag: string, sizeBytes: int}>}> the ingests by media id
+     */
+    public array $ingests = [];
+
+    /** The size of every part of a new ingest except the last. */
+    public int $chunkSize = 5_000_000_000;
+
     public int $lostResponses = 0;
 
     public int $sequence = 0;
