@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Elevate\Tests\Http;
 
 use Elevate\Http\CurlHttpClient;
+use Elevate\Http\FileRange;
 use Elevate\Http\HttpClientException;
 use Elevate\Http\Request;
 use PHPUnit\Framework\TestCase;
@@ -65,6 +66,37 @@ final class CurlHttpClientTest extends TestCase
         self::assertSame('application/x-www-form-urlencoded', $received['headers']['Content-Type']);
         self::assertSame('Bearer the-token', $received['headers']['Authorization']);
         self::assertArrayNotHasKey('Expect', $received['headers']);
+    }
+
+    public function testSendsARangeOfAFileAsTheBodyWithItsLength(): void
+    {
+        $file = tmpfile();
+        self::assertIsResource($file);
+        fwrite($file, 'head'.str_repeat('0123456789', 30_000).'tail');
+        $request = new Request('PUT', self::$baseUrl.'/part/1', file: new FileRange($file, 4, 300_000));
+
+        $response = (new CurlHttpClient())->send($request);
+        $again = (new CurlHttpClient())->send($request);
+
+        $received = self::received($response->body);
+        self::assertSame('PUT', $received['method']);
+        self::assertSame(str_repeat('0123456789', 30_000), $received['body']);
+        self::assertIsArray($received['headers']);
+        self::assertSame('300000', $received['headers']['Content-Length']);
+        self::assertArrayNotHasKey('Transfer-Encoding', $received['headers']);
+        self::assertArrayNotHasKey('Expect', $received['headers']);
+        self::assertSame($received['body'], self::received($again->body)['body']);
+    }
+
+    public function testThrowsWhenTheFileEndsBeforeTheRange(): void
+    {
+        $file = tmpfile();
+        self::assertIsResource($file);
+        fwrite($file, 'short');
+
+        $this->expectException(HttpClientException::class);
+
+        (new CurlHttpClient())->send(new Request('PUT', self::$baseUrl.'/part/1', file: new FileRange($file, 0, 10)));
     }
 
     public function testSendsARequestWithoutABody(): void

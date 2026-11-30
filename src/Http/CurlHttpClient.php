@@ -56,7 +56,7 @@ final readonly class CurlHttpClient implements HttpClient
 
                 return \strlen($line);
             },
-        ] + ('' === $request->body ? [] : [\CURLOPT_POSTFIELDS => $request->body]));
+        ] + self::bodyOptions($request));
 
         $body = curl_exec($handle);
         if (!\is_string($body)) {
@@ -64,5 +64,34 @@ final readonly class CurlHttpClient implements HttpClient
         }
 
         return new Response(curl_getinfo($handle, \CURLINFO_RESPONSE_CODE), $responseHeaders, $body);
+    }
+
+    /**
+     * @return array<int, mixed>
+     */
+    private static function bodyOptions(#[\SensitiveParameter] Request $request): array
+    {
+        $file = $request->file;
+        if (null === $file) {
+            return '' === $request->body ? [] : [\CURLOPT_POSTFIELDS => $request->body];
+        }
+        if (0 !== fseek($file->handle, $file->offset)) {
+            throw new HttpClientException('The file of the request body does not seek.');
+        }
+        $left = $file->length;
+
+        return [
+            \CURLOPT_UPLOAD => true,
+            \CURLOPT_INFILESIZE => $file->length,
+            \CURLOPT_READFUNCTION => static function (\CurlHandle $handle, mixed $stream, int $length) use ($file, &$left): string {
+                if ($left < 1 || $length < 1) {
+                    return '';
+                }
+                $piece = (string) fread($file->handle, min($length, $left));
+                $left -= \strlen($piece);
+
+                return $piece;
+            },
+        ];
     }
 }
