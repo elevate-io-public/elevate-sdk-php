@@ -28,9 +28,12 @@ final class RecordingHttpClient implements HttpClient
         $this->queue[] = new Response($statusCode, [], json_encode($body, \JSON_THROW_ON_ERROR));
     }
 
-    public function willReturn(int $statusCode, string $body): void
+    /**
+     * @param array<string, string> $headers
+     */
+    public function willReturn(int $statusCode, string $body, array $headers = []): void
     {
-        $this->queue[] = new Response($statusCode, [], $body);
+        $this->queue[] = new Response($statusCode, $headers, $body);
     }
 
     public function willThrow(HttpClientException $exception): void
@@ -40,6 +43,11 @@ final class RecordingHttpClient implements HttpClient
 
     public function send(Request $request): Response
     {
+        $file = $request->file;
+        if (null !== $file) {
+            // Keeps the bytes of the file as the body: a test reads what the request would send.
+            $request = new Request($request->method, $request->url, $request->headers, (string) stream_get_contents($file->handle, $file->length, $file->offset));
+        }
         $this->requests[] = $request;
         $next = array_shift($this->queue) ?? throw new \LogicException('No response is queued.');
         if ($next instanceof HttpClientException) {
