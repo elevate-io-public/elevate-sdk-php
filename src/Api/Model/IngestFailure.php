@@ -16,7 +16,7 @@ final readonly class IngestFailure implements Model
 {
     public function __construct(
         /**
-         * The failure code.
+         * A value of IngestFailureCode, or one that a later version of the API added.
          */
         public string $code,
         /**

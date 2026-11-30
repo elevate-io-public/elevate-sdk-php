@@ -21,7 +21,7 @@ final readonly class MediaIngestStatus implements Model
         /**
          * The ingest progress. Present while the status is INGESTING.
          */
-        public ?int $progressPercentage = null,
+        public ?float $progressPercentage = null,
         public ?IngestFailure $failure = null,
     ) {
     }
@@ -31,7 +31,7 @@ final readonly class MediaIngestStatus implements Model
         return new self(
             Decode::string($data['mediaId'] ?? null, 'mediaId'),
             Decode::string($data['status'] ?? null, 'status'),
-            isset($data['progressPercentage']) ? Decode::int($data['progressPercentage'], 'progressPercentage') : null,
+            isset($data['progressPercentage']) ? Decode::float($data['progressPercentage'], 'progressPercentage') : null,
             isset($data['failure']) ? Decode::model(IngestFailure::class, $data['failure'], 'failure') : null,
         );
     }

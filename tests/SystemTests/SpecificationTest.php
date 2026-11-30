@@ -88,6 +88,9 @@ final class SpecificationTest extends TestCase
                   minimum: 10
                 copies:
                   type: integer
+                rating:
+                  type: number
+                  minimum: 1
                 genre:
                   type: string
                   enum:
@@ -253,6 +256,7 @@ final class SpecificationTest extends TestCase
             'title' => 'titlet',
             'pages' => 11,
             'copies' => 2,
+            'rating' => 4.5,
             'genre' => 'CRIME',
             'page' => 'https://elevate.example.test/page',
             'signed' => true,

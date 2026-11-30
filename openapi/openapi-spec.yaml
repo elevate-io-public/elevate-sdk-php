@@ -3,7 +3,7 @@ info:
   title: elevate public API
   description: |
     The API that integrators call on behalf of elevate users
-  version: 0.2.1
+  version: 0.4.0
 tags:
   - name: info
     description: The routes that describe the service
@@ -166,6 +166,8 @@ paths:
           $ref: '#/components/responses/ValidationErrorResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '402':
+          $ref: '#/components/responses/ProjectLimitReached'
         '403':
           $ref: '#/components/responses/Forbidden'
         '500':
@@ -259,12 +261,8 @@ paths:
             schema:
               $ref: '#/components/schemas/CompleteMediaIngestRequest'
       responses:
-        '200':
+        '204':
           description: Completed
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/MediaIngestStatus'
         '400':
           $ref: '#/components/responses/ValidationErrorResponse'
         '401':
@@ -770,6 +768,15 @@ components:
         - INGESTING
         - COMPLETED
         - FAILED
+    IngestFailureCode:
+      type: string
+      description: |
+        Expect new codes over time.
+        - INGEST_FAILED: elevate.io could not process the file.
+        - SIZE_LIMIT_BREACHED: the file is larger than the team's plan allows.
+      enum:
+        - INGEST_FAILED
+        - SIZE_LIMIT_BREACHED
     IngestFailure:
       type: object
       readOnly: true
@@ -778,8 +785,7 @@ components:
         - code
       properties:
         code:
-          type: string
-          description: The failure code
+          $ref: '#/components/schemas/IngestFailureCode'
         message:
           type: string
           description: A description of the failure for the integrator's logs. Do not show it to the user.
@@ -802,8 +808,8 @@ components:
         status:
           $ref: '#/components/schemas/IngestStatus'
         progressPercentage:
-          type: integer
-          format: int32
+          type: number
+          format: double
           minimum: 0
           maximum: 100
           description: The ingest progress. Present while the status is INGESTING.
@@ -943,6 +949,14 @@ components:
             $ref: '#/components/schemas/PublicError'
     InternalError:
       description: The request failed inside elevate.io. The code is INTERNAL_ERROR. Retry with backoff.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/PublicError'
+    ProjectLimitReached:
+      description: |
+        The team's plan allows no more projects. The code is PAYMENT_REQUIRED.
+        The actionUrl links to the page where the team changes plan.
       content:
         application/json:
           schema:

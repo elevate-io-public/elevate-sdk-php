@@ -16,6 +16,7 @@ use Elevate\Api\Model\CreateProjectRequest;
 use Elevate\Api\Model\DatetimeTagValue;
 use Elevate\Api\Model\FreetextTagValue;
 use Elevate\Api\Model\IngestFailure;
+use Elevate\Api\Model\IngestFailureCode;
 use Elevate\Api\Model\IngestStatus;
 use Elevate\Api\Model\InitMediaIngestRequest;
 use Elevate\Api\Model\InitMediaIngestResponse;
@@ -46,24 +47,24 @@ final class OperationsTest extends SystemTestCase
         ]));
         $urls = $apiClient->media->createMediaIngestPartUrls(self::TEAM_ID, $ingest->mediaId, new CreateMediaIngestPartUrlsRequest(1, 10_000));
         $parts = $apiClient->media->listMediaIngestParts(self::TEAM_ID, $ingest->mediaId);
-        $completed = $apiClient->media->completeMediaIngest(self::TEAM_ID, $ingest->mediaId, new CompleteMediaIngestRequest([
+        $apiClient->media->completeMediaIngest(self::TEAM_ID, $ingest->mediaId, new CompleteMediaIngestRequest([
             new CompletedPart($parts->parts[0]->partNumber, $parts->parts[0]->eTag),
         ]));
         $status = $apiClient->media->getMediaIngestStatus(self::TEAM_ID, $ingest->mediaId);
         $apiClient->auth->revokeGrant();
 
-        // The fake numbers the integers of a response from 1 and names each string after its property.
+        // The fake numbers the integers of a response from 1, adds a half to a number and names each string after its
+        // property.
         $partUrl = static fn (int $partNumber): PartUrl => new PartUrl($partNumber, 'https://elevate.example.test/url', 'PUT', ['key' => ['headers']]);
         $expectedStatus = new MediaIngestStatus(
             $ingest->mediaId,
             IngestStatus::AwaitingUpload->value,
-            1,
-            new IngestFailure('code', 'message', 'https://elevate.example.test/actionUrl'),
+            1.5,
+            new IngestFailure(IngestFailureCode::IngestFailed->value, 'message', 'https://elevate.example.test/actionUrl'),
         );
         self::assertEquals(new InitMediaIngestResponse($ingest->mediaId, 1, 2, [$partUrl(3)]), $ingest);
         self::assertEquals(new CreateMediaIngestPartUrlsResponse([$partUrl(1)]), $urls);
         self::assertEquals(new ListMediaIngestPartsResponse(1, 2, [new UploadedPart(3, 'eTag', 4)]), $parts);
-        self::assertEquals($expectedStatus, $completed);
         self::assertEquals($expectedStatus, $status);
 
         $team = '/v1/teams/'.self::TEAM_ID;
