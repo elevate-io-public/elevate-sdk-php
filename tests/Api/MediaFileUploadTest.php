@@ -303,7 +303,7 @@ final class MediaFileUploadTest extends TestCase
      */
     public static function unreadableStorageResponses(): iterable
     {
-        yield 'a refusal' => [403, []];
+        yield 'a refusal' => [400, []];
         yield 'a redirect' => [307, ['Location' => 'https://elsewhere.example.test']];
         yield 'no ETag' => [200, []];
         yield 'an empty ETag' => [200, ['ETag' => '']];
@@ -474,6 +474,67 @@ final class MediaFileUploadTest extends TestCase
         $this->expectException(\LogicException::class);
 
         $upload->nextChunk();
+    }
+
+    public function testRequestsFreshUrlsWhenAPartUrlHasExpired(): void
+    {
+        $this->willStart();
+        $this->storageHttpClient->willReturn(200, '', ['ETag' => '"one"']);
+        $this->storageHttpClient->willReturn(403, '<Error><Code>AccessDenied</Code></Error>');
+        $this->willReturnPartUrls(2, 3);
+        $this->storageHttpClient->willReturn(200, '', ['ETag' => '"two"']);
+        $this->storageHttpClient->willReturn(200, '', ['ETag' => '"three"']);
+        $this->apiHttpClient->willReturn(204, '');
+        $this->apiHttpClient->willReturnJson(200, ['mediaId' => self::MEDIA_ID, 'status' => 'INGESTING']);
+
+        $this->upload->nextChunk();
+        self::assertFalse($this->upload->nextChunk());
+        self::assertNotFalse($this->upload->nextChunk());
+
+        self::assertSame(['chunkFrom' => 2, 'chunkTo' => 3], json_decode($this->apiHttpClient->requests[1]->body, true));
+        self::assertSame([
+            'https://storage.example.test/part/1?signature=s',
+            'https://storage.example.test/part/2?signature=s',
+            'https://storage.example.test/fresh/2?signature=s',
+            'https://storage.example.test/fresh/3?signature=s',
+        ], array_map(static fn (Request $request): string => $request->url, $this->storageHttpClient->requests));
+        self::assertSame('bbbb', $this->storageHttpClient->requests[2]->body);
+    }
+
+    public function testReportsAStorageThatRefusesAFreshUrl(): void
+    {
+        $this->willStart();
+        $this->storageHttpClient->willReturn(403, '');
+        $this->willReturnPartUrls(1, 3);
+        $this->storageHttpClient->willReturn(403, '');
+
+        try {
+            $this->upload->nextChunk();
+            self::fail('The upload took the chunk.');
+        } catch (UnexpectedResponseException $exception) {
+            self::assertSame(403, $exception->statusCode);
+            self::assertCount(2, $this->storageHttpClient->requests);
+            self::assertSame(0, $this->upload->getProgress());
+        }
+    }
+
+    public function testReportsAnExpiredPartUrlOfAnUploadThatCannotResume(): void
+    {
+        $this->willStart();
+        $this->storageHttpClient->willReturn(200, '', ['ETag' => '"one"']);
+        $this->storageHttpClient->willReturn(403, '');
+        $this->apiHttpClient->willReturnJson(409, ['code' => 'INGEST_NOT_RESUMABLE']);
+        $this->upload->nextChunk();
+
+        try {
+            $this->upload->nextChunk();
+            self::fail('The upload took the chunk.');
+        } catch (ApiException $exception) {
+            self::assertTrue($exception->isNotResumable());
+            self::assertSame(self::MEDIA_URL.'/ingest-part-urls', $this->apiHttpClient->requests[1]->url);
+            self::assertCount(2, $this->storageHttpClient->requests);
+            self::assertSame(4, $this->upload->getProgress());
+        }
     }
 
     public function testResumesAfterThePartsThatTheStorageHolds(): void

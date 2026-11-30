@@ -178,7 +178,8 @@ final class MediaFileUpload
      *
      * @return MediaIngestStatus|false false while the file has more chunks, then the status of the ingest
      *
-     * @throws ApiException                `errorCode` is `PAYMENT_REQUIRED` when the user's storage has no room for the file
+     * @throws ApiException                `errorCode` is `PAYMENT_REQUIRED` when the user's storage has no room for the file;
+     *                                     `isNotResumable()` when a part URL expired and the storage no longer holds the upload
      * @throws ValidationException         a file that does not seek has another size than the request; `errors` names
      *                                     `sizeBytes`
      * @throws TokenRequestException
@@ -311,6 +312,11 @@ final class MediaFileUpload
     private function send(string $mediaId, int $partNumber, FileRange $chunk): string
     {
         $response = $this->put($partNumber, $chunk);
+        // Requests fresh URLs once: the storage answers 403 to a part URL that has expired.
+        if (403 === $response->statusCode) {
+            $this->keepPartUrls($this->requestPartUrls($mediaId, $partNumber, $this->chunkCount));
+            $response = $this->put($partNumber, $chunk);
+        }
 
         $statusCode = $response->statusCode;
         if ($statusCode >= 500) {

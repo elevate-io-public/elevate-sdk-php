@@ -9,6 +9,7 @@ use Elevate\Api\Model\CreateProjectRequest;
 use Elevate\Api\Model\IngestStatus;
 use Elevate\Api\Model\InitMediaIngestRequest;
 use Elevate\Exception\ApiException;
+use Elevate\SystemTests\Support\FakeElevate;
 use PHPUnit\Framework\Attributes\DataProvider;
 
 final class UploadTest extends SystemTestCase
@@ -81,6 +82,23 @@ final class UploadTest extends SystemTestCase
             2 => ['eTag' => '"'.md5('fox jumps over t').'"', 'sizeBytes' => 16],
             3 => ['eTag' => '"'.md5('he lazy dog.').'"', 'sizeBytes' => 12],
         ], $this->elevate->parts($upload->getMediaId()));
+    }
+
+    public function testUploadsOnAfterThePartUrlsExpire(): void
+    {
+        $apiClient = $this->apiClient($this->connect()->tokens);
+        $upload = new MediaFileUpload($apiClient, self::TEAM_ID, new InitMediaIngestRequest('fox.txt', \strlen(self::FILE)), self::file(self::FILE));
+        $upload->nextChunk();
+        $this->elevate->advance(FakeElevate::PART_URL_LIFETIME_SECONDS);
+
+        self::assertFalse($upload->nextChunk());
+        self::assertNotFalse($upload->nextChunk());
+
+        self::assertSame(
+            ['"'.md5('The quick brown ').'"', '"'.md5('fox jumps over t').'"', '"'.md5('he lazy dog.').'"'],
+            array_column($this->elevate->parts($upload->getMediaId()), 'eTag'),
+        );
+        self::assertSame(1, array_count_values($this->elevate->operations())['createMediaIngestPartUrls']);
     }
 
     public function testResumesAnUploadInAnotherProcess(): void
