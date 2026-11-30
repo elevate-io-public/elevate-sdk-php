@@ -61,7 +61,7 @@ final class OperationsTest extends SystemTestCase
 
         $partUrl = fn (int $partNumber): PartUrl => new PartUrl(
             $partNumber,
-            \sprintf('%s/storage/%s/%d', $this->elevate->url, $ingest->mediaId, $partNumber),
+            \sprintf('%s/storage/%s/%d?expires=%d', $this->elevate->url, $ingest->mediaId, $partNumber, self::NOW + FakeElevate::PART_URL_LIFETIME_SECONDS),
             'PUT',
             ['Content-Length' => [3 === $partNumber ? '2000000000' : '5000000000'], 'Host' => [substr($this->elevate->url, \strlen('http://'))]],
         );

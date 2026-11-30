@@ -157,6 +157,16 @@ final class FakeElevateServer implements Clock
     }
 
     /**
+     * Acts as the storage that dropped the upload of the ingest, with the parts that it held.
+     */
+    public function loseUpload(string $mediaId): void
+    {
+        $this->change(static function (State $state) use ($mediaId): void {
+            $state->lostUploads[$mediaId] = true;
+        });
+    }
+
+    /**
      * Acts as elevate.io processing the file: the ingest reaches the status, at the progress while it is INGESTING.
      */
     public function moveIngest(string $mediaId, string $status, float $progress = 0.0): void
