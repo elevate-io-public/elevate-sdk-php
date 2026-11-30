@@ -14,6 +14,9 @@ interface HttpClient
      *
      * The request carries credentials: do not log its headers or its body.
      *
+     * When the request has a `file`, the body is that range of the file. Read it from the file as you send it: a part
+     * of an upload is at least 64 MiB.
+     *
      * @throws HttpClientException when no response arrives
      */
     public function send(Request $request): Response;
