@@ -90,6 +90,80 @@ $team->name;
 - A response holds an enum value as a string, so that a new value in the API does not break the SDK. Compare it as
   in `$status->status === IngestStatus::Completed->value`.
 
+## List and create projects
+
+```php
+use Elevate\Api\Model\CreateProjectRequest;
+use Elevate\Api\Model\ProjectRole;
+
+$after = null;
+do {
+    $page = $apiClient->projects->listProjects($teamId, ProjectRole::Editor, 100, $after);
+    foreach ($page->items as $item) {
+        $item->project->id;
+        $item->project->name;
+        $item->permissions->role;   // 'EDITOR', 'REVIEWER' or 'VIEWER'
+    }
+    $after = $page->nextCursor;
+} while ($page->hasMoreAfter);
+
+$created = $apiClient->projects->createProject($teamId, new CreateProjectRequest('Election night'));
+```
+
+- The list returns one page. While `hasMoreAfter` is true, pass `nextCursor` as `after` to read the next page.
+- The user can upload to the projects where the role is `EDITOR`. `ProjectRole::Editor` limits the list to those
+  projects. Without a role, the list holds every project that the user can see.
+- These calls need the `projects:read` and `projects:write` scopes.
+
+## Upload a file
+
+`MediaFileUpload` uploads one file into the team. Open the file and call `upload()`, which returns the status of the
+ingest:
+
+```php
+use Elevate\Api\MediaFileUpload;
+use Elevate\Api\Model\InitMediaIngestRequest;
+
+$handle = fopen($path, 'r');
+$upload = new MediaFileUpload($apiClient, $teamId, new InitMediaIngestRequest('clip.mp4', filesize($path), $projectId), $handle);
+
+$status = $upload->upload(static function (int $sentBytes): void {
+    // Report the progress here.
+});
+fclose($handle);
+```
+
+- The first call of `getMediaId()` or `upload()` starts the ingest. It throws an `ApiException` with the error code
+  `PAYMENT_REQUIRED` when the user's storage has no room for the file.
+- elevate.io sets the chunk size. `upload()` sends the file chunk by chunk and calls the function after each chunk,
+  with the number of bytes sent. After the last chunk it completes the ingest and returns its status.
+- To act between two chunks, call `nextChunk()` in place of `upload()`. It sends one chunk, and returns `false` while
+  the file has more chunks, then the status of the ingest.
+- The file is any open stream that PHP reads, such as a local file or a remote stream. Its size must be the
+  `sizeBytes` of the request.
+- The upload reads each chunk from a local file as it sends it, so PHP does not hold a chunk in memory.
+- A remote stream usually does not seek. The upload then reads it from its first byte, and copies each chunk into a
+  temporary stream before it sends it. PHP keeps that stream on disk: allow the size of one chunk for each upload.
+- `getProgress()` returns the number of bytes sent, and `getMediaId()` the id of the media.
+- Leave the project out to add the media to the team without a project.
+- The upload needs the `media:write` scope.
+
+elevate.io processes the file after the upload. Store the media id, then read the status until the ingest ends:
+
+```php
+use Elevate\Api\Model\IngestStatus;
+
+$status = $apiClient->media->getMediaIngestStatus($teamId, $mediaId);
+
+$status->status;               // 'AWAITING_UPLOAD', 'INGESTING', 'COMPLETED' or 'FAILED'
+$status->progressPercentage;   // set while the status is 'INGESTING'
+$status->failure?->code;       // set when the status is 'FAILED'
+$status->failure?->actionUrl;  // show the link to the user when it is set
+```
+
+- The status can stay `AWAITING_UPLOAD` for a short time after the upload.
+- Read the status every few seconds until it is `IngestStatus::Completed->value` or `IngestStatus::Failed->value`.
+
 ## Refresh from several processes
 
 A refresh token works once, and elevate.io accepts it for 60 seconds more:
@@ -147,9 +221,10 @@ Every exception implements `Elevate\Exception\ElevateException`.
 | `TransportException` | The request failed in transit, or elevate.io failed with a status of 500 or more. `statusCode` holds the HTTP status, or null without a response. | <ul><li>Retry an API call that reads with backoff. A call that writes may have taken effect: check before sending it again.</li><li>Retry a refresh within 60 seconds, with the same refresh token.</li><li>Do not retry a code exchange: start a new authorization.</li></ul> |
 | `UnexpectedResponseException` | The SDK cannot read the response. `statusCode` holds the HTTP status. | Report it to elevate.io. |
 
-## Example
+## Examples
 
-`examples/connect.php` connects a team, reads it and refreshes the tokens, from a terminal.
+- `examples/connect.php` connects a team, reads it and refreshes the tokens, from a terminal.
+- `examples/upload.php` connects a team, lists its projects, uploads a file and follows the ingest to its end.
 
 ## Development
 
