@@ -72,9 +72,9 @@ final readonly class Media
      * @throws TransportException
      * @throws UnexpectedResponseException
      */
-    public function completeMediaIngest(string $teamId, string $mediaId, CompleteMediaIngestRequest $body): MediaIngestStatus
+    public function completeMediaIngest(string $teamId, string $mediaId, CompleteMediaIngestRequest $body): void
     {
-        return $this->transport->call('POST', '/v1/teams/{teamId}/media/{mediaId}/ingest-complete', ['teamId' => $teamId, 'mediaId' => $mediaId], [], $body, MediaIngestStatus::class);
+        $this->transport->call('POST', '/v1/teams/{teamId}/media/{mediaId}/ingest-complete', ['teamId' => $teamId, 'mediaId' => $mediaId], [], $body, null);
     }
 
     /**

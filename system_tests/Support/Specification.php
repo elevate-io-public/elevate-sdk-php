@@ -169,8 +169,8 @@ final readonly class Specification
      * Builds the body of a response of the operation, with every property that the response schema names.
      *
      * A string holds the name of its property, and each integer is its minimum plus a count that grows by one with
-     * every integer built. A value that a model reads from the key of another property therefore differs from the
-     * expected one.
+     * every integer or number built. A number adds a half to that. A value that a model reads from the key of another
+     * property therefore differs from the expected one.
      *
      * @return array<array-key, mixed>|null the body, or null when the response has none
      */
@@ -192,7 +192,7 @@ final readonly class Specification
 
     /**
      * @param string $name  the name of the property that holds the value
-     * @param int    $count the integers built so far
+     * @param int    $count the integers and numbers built so far
      */
     private static function build(Schema $schema, string $name, int &$count): mixed
     {
@@ -226,6 +226,8 @@ final readonly class Specification
                 };
             case 'integer':
                 return (int) ($schema->minimum ?? 0) + ++$count;
+            case 'number':
+                return (float) ($schema->minimum ?? 0) + ++$count + 0.5;
             case 'boolean':
                 return true;
             default:
