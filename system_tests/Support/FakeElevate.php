@@ -31,6 +31,7 @@ final readonly class FakeElevate
     public const string TEAM_NAME = 'Newsroom';
     public const string FAILURE_MESSAGE = 'The fake failed the ingest.';
     public const string FAILURE_ACTION_URL = 'https://elevate.example.test/resolve';
+    public const int PART_URL_LIFETIME_SECONDS = 43_200;
     private const string STORAGE_PATH = '/storage/';
 
     public function __construct(
@@ -200,6 +201,12 @@ final readonly class FakeElevate
         if (null !== $mediaId && $teamId !== ($this->state->ingests[$mediaId]['teamId'] ?? null)) {
             return $this->respond($operation, 404, ['code' => 'NOT_FOUND']);
         }
+        if (
+            \in_array($operation->id, ['listMediaIngestParts', 'createMediaIngestPartUrls'], true)
+            && (isset($this->state->lostUploads[$mediaId]) || 'AWAITING_UPLOAD' !== $this->state->ingests[$mediaId]['status'])
+        ) {
+            return $this->respond($operation, 409, ['code' => 'INGEST_NOT_RESUMABLE']);
+        }
 
         parse_str((string) parse_url($relative, \PHP_URL_QUERY), $query);
         $body = json_decode($request->body);
@@ -359,6 +366,15 @@ final readonly class FakeElevate
         if ('AWAITING_UPLOAD' !== $ingest['status']) {
             throw new ContractViolation('The part request comes after the ingest is complete.');
         }
+        parse_str((string) parse_url($request->url, \PHP_URL_QUERY), $query);
+        $expires = $query['expires'] ?? null;
+        if (!\is_string($expires) || !ctype_digit($expires)) {
+            throw new ContractViolation('The part request addresses a URL that the fake did not return.');
+        }
+        // Refuses an expired URL as the storage does.
+        if ((int) $expires <= $this->state->now) {
+            return new Response(403, ['Content-Type' => 'application/xml'], '<Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>');
+        }
         if (\strlen($request->body) !== self::partSize($ingest, $partNumber)) {
             throw new ContractViolation(\sprintf('The part %d has %d bytes, and the ingest expects %d.', $partNumber, \strlen($request->body), self::partSize($ingest, $partNumber)));
         }
@@ -379,7 +395,7 @@ final readonly class FakeElevate
         for ($partNumber = $from; $partNumber <= $to; ++$partNumber) {
             $partUrls[] = [
                 'partNumber' => $partNumber,
-                'url' => $this->state->url.self::STORAGE_PATH.$mediaId.'/'.$partNumber,
+                'url' => \sprintf('%s%s%s/%d?expires=%d', $this->state->url, self::STORAGE_PATH, $mediaId, $partNumber, $this->state->now + self::PART_URL_LIFETIME_SECONDS),
                 'method' => 'PUT',
                 'headers' => $this->partHeaders($ingest, $partNumber),
             ];

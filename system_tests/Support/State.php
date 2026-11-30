@@ -39,6 +39,9 @@ final class State
      */
     public array $ingests = [];
 
+    /** @var array<string, true> the media ids of the ingests whose upload the storage no longer holds */
+    public array $lostUploads = [];
+
     /** The size of every part of a new ingest except the last. */
     public int $chunkSize = 5_000_000_000;
 
