@@ -15,6 +15,7 @@ use Elevate\Exception\TransportException;
 use Elevate\Exception\UnexpectedResponseException;
 use Elevate\Exception\ValidationException;
 use Elevate\Http\HttpClientException;
+use Elevate\Http\Request;
 use Elevate\Tests\FixedClock;
 use Elevate\Tests\Keys;
 use Elevate\Tests\RecordingHttpClient;
@@ -475,6 +476,226 @@ final class MediaFileUploadTest extends TestCase
         $upload->nextChunk();
     }
 
+    public function testResumesAfterThePartsThatTheStorageHolds(): void
+    {
+        $this->willListParts([1 => '"one"']);
+        $this->willReturnPartUrls(2, 3);
+        $this->storageHttpClient->willReturn(200, '', ['ETag' => '"two"']);
+        $this->storageHttpClient->willReturn(200, '', ['ETag' => '"three"']);
+        $this->apiHttpClient->willReturn(204, '');
+        $this->apiHttpClient->willReturnJson(200, ['mediaId' => self::MEDIA_ID, 'status' => 'INGESTING']);
+
+        $this->upload->resume(self::MEDIA_ID);
+        self::assertSame(self::MEDIA_ID, $this->upload->getMediaId());
+        self::assertSame(4, $this->upload->getProgress());
+        self::assertFalse($this->upload->nextChunk());
+        self::assertNotFalse($this->upload->nextChunk());
+        self::assertSame(['bbbb', 'cc'], array_map(static fn (Request $request): string => $request->body, $this->storageHttpClient->requests));
+
+        [$list, $urls, $complete] = $this->apiHttpClient->requests;
+        self::assertSame('GET', $list->method);
+        self::assertSame(self::MEDIA_URL.'/ingest-parts', $list->url);
+        self::assertSame('POST', $urls->method);
+        self::assertSame(self::MEDIA_URL.'/ingest-part-urls', $urls->url);
+        self::assertSame(['chunkFrom' => 2, 'chunkTo' => 3], json_decode($urls->body, true));
+        self::assertSame(
+            ['https://storage.example.test/fresh/2?signature=s', 'https://storage.example.test/fresh/3?signature=s'],
+            array_map(static fn (Request $request): string => $request->url, $this->storageHttpClient->requests),
+        );
+        self::assertSame(['parts' => [
+            ['partNumber' => 1, 'eTag' => '"one"'],
+            ['partNumber' => 2, 'eTag' => '"two"'],
+            ['partNumber' => 3, 'eTag' => '"three"'],
+        ]], json_decode($complete->body, true));
+    }
+
+    public function testResumesAFileThatDoesNotSeekAfterThePartsThatTheStorageHolds(): void
+    {
+        $upload = $this->uploadOfAFileThatDoesNotSeek('aaaabbbbcc');
+        $this->willListParts([1 => '"one"']);
+        $this->willReturnPartUrls(2, 3);
+        $this->storageHttpClient->willReturn(200, '', ['ETag' => '"two"']);
+        $this->storageHttpClient->willReturn(200, '', ['ETag' => '"three"']);
+        $this->apiHttpClient->willReturn(204, '');
+        $this->apiHttpClient->willReturnJson(200, ['mediaId' => self::MEDIA_ID, 'status' => 'INGESTING']);
+
+        $upload->resume(self::MEDIA_ID);
+        self::assertFalse($upload->nextChunk());
+        self::assertNotFalse($upload->nextChunk());
+
+        self::assertSame(['bbbb', 'cc'], array_column($this->storageHttpClient->requests, 'body'));
+    }
+
+    public function testResumesFromTheFirstPartThatTheStorageLacks(): void
+    {
+        $this->willListParts([1 => '"one"', 3 => '"three"']);
+        $this->willReturnPartUrls(2, 3);
+
+        $this->upload->resume(self::MEDIA_ID);
+
+        self::assertSame(4, $this->upload->getProgress());
+        self::assertSame(['chunkFrom' => 2, 'chunkTo' => 3], json_decode($this->apiHttpClient->requests[1]->body, true));
+    }
+
+    public function testResumesFromTheStartWhenTheStorageHoldsNoPart(): void
+    {
+        $this->willListParts([]);
+        $this->willReturnPartUrls(1, 3);
+
+        $this->upload->resume(self::MEDIA_ID);
+
+        self::assertSame(0, $this->upload->getProgress());
+    }
+
+    public function testCompletesTheIngestWhenTheStorageHoldsEveryPart(): void
+    {
+        $this->willListParts([1 => '"one"', 2 => '"two"', 3 => '"three"']);
+        $this->apiHttpClient->willReturn(204, '');
+        $this->apiHttpClient->willReturnJson(200, ['mediaId' => self::MEDIA_ID, 'status' => 'INGESTING']);
+
+        $this->upload->resume(self::MEDIA_ID);
+        self::assertSame(10, $this->upload->getProgress());
+        self::assertCount(1, $this->apiHttpClient->requests);
+        $status = $this->upload->nextChunk();
+
+        self::assertNotFalse($status);
+        self::assertSame(IngestStatus::Ingesting->value, $status->status);
+        self::assertSame(self::MEDIA_URL.'/ingest-complete', $this->apiHttpClient->requests[1]->url);
+        self::assertSame([], $this->storageHttpClient->requests);
+    }
+
+    public function testRefusesToResumeWithAFileOfAnotherSize(): void
+    {
+        $this->willListParts([1 => '"one"'], chunkCount: 4);
+
+        try {
+            $this->upload->resume(self::MEDIA_ID);
+            self::fail('The upload resumed.');
+        } catch (ValidationException $exception) {
+            self::assertSame([['code' => 'SIZE_MISMATCH', 'path' => 'sizeBytes']], $exception->errors);
+            self::assertCount(1, $this->apiHttpClient->requests);
+        }
+    }
+
+    /**
+     * @return iterable<string, array{array<int, string>, array<int, int>}>
+     */
+    public static function partsOfAnotherSize(): iterable
+    {
+        yield 'a part before the offset' => [[1 => '"one"'], [1 => 3]];
+        yield 'the last part' => [[1 => '"one"', 2 => '"two"', 3 => '"three"'], [3 => 3]];
+    }
+
+    /**
+     * @param array<int, string> $eTags
+     * @param array<int, int>    $sizes
+     */
+    #[DataProvider('partsOfAnotherSize')]
+    public function testRefusesToResumeWhenAPartHasAnotherSize(array $eTags, array $sizes): void
+    {
+        $this->willListParts($eTags, sizes: $sizes);
+
+        try {
+            $this->upload->resume(self::MEDIA_ID);
+            self::fail('The upload resumed.');
+        } catch (ValidationException $exception) {
+            self::assertSame([['code' => 'SIZE_MISMATCH', 'path' => 'sizeBytes']], $exception->errors);
+            self::assertCount(1, $this->apiHttpClient->requests);
+        }
+    }
+
+    public function testResumesOverAPartOfAnotherSizeThatItSendsAgain(): void
+    {
+        $this->willListParts([1 => '"one"', 3 => '"three"', 4 => '"four"', 5 => '"five"'], chunkCount: 5, sizes: [3 => 1]);
+        $this->willReturnPartUrls(2, 5);
+        $upload = new MediaFileUpload($this->apiClient(), self::TEAM_ID, new InitMediaIngestRequest('clip.mp4', 18), self::file(str_repeat('a', 18)), $this->storageHttpClient);
+
+        $upload->resume(self::MEDIA_ID);
+
+        self::assertSame(4, $upload->getProgress());
+    }
+
+    public function testResumesAgainAfterAFailedRequestForPartUrls(): void
+    {
+        $this->willListParts([1 => '"one"']);
+        $this->apiHttpClient->willReturn(503, '');
+        $this->willListParts([1 => '"one"']);
+        $this->willReturnPartUrls(2, 3);
+        $this->storageHttpClient->willReturn(200, '', ['ETag' => '"two"']);
+
+        try {
+            $this->upload->resume(self::MEDIA_ID);
+            self::fail('The upload resumed.');
+        } catch (TransportException $exception) {
+            self::assertSame(503, $exception->statusCode);
+            self::assertSame(0, $this->upload->getProgress());
+        }
+
+        $this->upload->resume(self::MEDIA_ID);
+        self::assertSame(4, $this->upload->getProgress());
+        self::assertFalse($this->upload->nextChunk());
+        self::assertSame('https://storage.example.test/fresh/2?signature=s', $this->storageHttpClient->requests[0]->url);
+    }
+
+    public function testCompletesAgainAfterAFailedCompletionOfAResumedUpload(): void
+    {
+        $this->willListParts([1 => '"one"', 2 => '"two"', 3 => '"three"']);
+        $this->apiHttpClient->willReturn(204, '');
+        $this->apiHttpClient->willReturn(503, '');
+        $this->apiHttpClient->willReturn(204, '');
+        $this->apiHttpClient->willReturnJson(200, ['mediaId' => self::MEDIA_ID, 'status' => 'INGESTING']);
+        $this->upload->resume(self::MEDIA_ID);
+
+        try {
+            $this->upload->nextChunk();
+            self::fail('The upload read the status.');
+        } catch (TransportException $exception) {
+            self::assertSame(503, $exception->statusCode);
+        }
+
+        self::assertNotFalse($this->upload->nextChunk());
+        self::assertCount(5, $this->apiHttpClient->requests);
+        self::assertSame(self::MEDIA_URL.'/ingest-complete', $this->apiHttpClient->requests[3]->url);
+        self::assertCount(3, self::partsOf($this->apiHttpClient->requests[3]->body));
+        self::assertSame([], $this->storageHttpClient->requests);
+    }
+
+    public function testReportsAnUploadThatCannotResume(): void
+    {
+        $this->apiHttpClient->willReturnJson(409, ['code' => 'INGEST_NOT_RESUMABLE']);
+
+        try {
+            $this->upload->resume(self::MEDIA_ID);
+            self::fail('The upload resumed.');
+        } catch (ApiException $exception) {
+            self::assertTrue($exception->isNotResumable());
+        }
+    }
+
+    public function testReportsAChunkSizeBelowOneByteWhenItResumes(): void
+    {
+        $this->apiHttpClient->willReturnJson(200, ['maxChunkSizeBytes' => 0, 'chunkCount' => 3, 'parts' => []]);
+
+        try {
+            $this->upload->resume(self::MEDIA_ID);
+            self::fail('The upload resumed.');
+        } catch (UnexpectedResponseException $exception) {
+            self::assertSame(200, $exception->statusCode);
+            self::assertSame('The API returned a chunk size below one byte.', $exception->getMessage());
+            self::assertCount(1, $this->apiHttpClient->requests);
+        }
+    }
+
+    public function testRefusesToResumeAnUploadThatHasStarted(): void
+    {
+        $this->willStart();
+        $this->upload->getMediaId();
+
+        $this->expectException(\LogicException::class);
+
+        $this->upload->resume(self::MEDIA_ID);
+    }
+
     /**
      * @return array<array-key, mixed>
      */
@@ -537,5 +758,39 @@ final class MediaFileUploadTest extends TestCase
             'chunkCount' => \count($partUrls),
             'partUrls' => $partUrls,
         ]);
+    }
+
+    /**
+     * @param array<int, string> $eTags the ETag of each part that the storage holds, by part number
+     * @param array<int, int>    $sizes the size of each part that does not have the size that the file gives it
+     */
+    private function willListParts(array $eTags, int $chunkCount = 3, array $sizes = []): void
+    {
+        $this->apiHttpClient->willReturnJson(200, [
+            'maxChunkSizeBytes' => 4,
+            'chunkCount' => $chunkCount,
+            'parts' => array_map(
+                static fn (int $partNumber, string $eTag): array => [
+                    'partNumber' => $partNumber,
+                    'eTag' => $eTag,
+                    'sizeBytes' => $sizes[$partNumber] ?? ($partNumber === $chunkCount ? 2 : 4),
+                ],
+                array_keys($eTags),
+                $eTags,
+            ),
+        ]);
+    }
+
+    private function willReturnPartUrls(int $from, int $to): void
+    {
+        $this->apiHttpClient->willReturnJson(200, ['partUrls' => array_map(
+            static fn (int $partNumber): array => [
+                'partNumber' => $partNumber,
+                'url' => 'https://storage.example.test/fresh/'.$partNumber.'?signature=s',
+                'method' => 'PUT',
+                'headers' => [],
+            ],
+            range($from, $to),
+        )]);
     }
 }
