@@ -32,7 +32,8 @@ final class Transport
     private readonly TokenClient $tokenClient;
 
     /**
-     * @param \Closure(Tokens): void $onRefresh
+     * @param \Closure(Tokens): void                                    $onRefresh
+     * @param (\Closure(Tokens, \Closure(Tokens): Tokens): Tokens)|null $aroundRefresh
      */
     public function __construct(
         private readonly Config $config,
@@ -41,6 +42,7 @@ final class Transport
         private readonly \Closure $onRefresh,
         private readonly HttpClient $httpClient,
         private readonly Clock $clock,
+        private readonly ?\Closure $aroundRefresh = null,
     ) {
         $this->tokenClient = new TokenClient($config, $httpClient, $clock);
     }
@@ -147,9 +149,14 @@ final class Transport
 
     private function refresh(): void
     {
-        $this->tokens = $this->tokenClient->refresh($this->tokens->refreshToken);
-        // Hands the tokens over before anything else can throw: the previous refresh token is spent.
-        ($this->onRefresh)($this->tokens);
+        $refresh = function (#[\SensitiveParameter] Tokens $tokens): Tokens {
+            $this->tokens = $this->tokenClient->refresh($tokens->refreshToken);
+            // Hands the tokens over before anything else can throw: the previous refresh token is spent.
+            ($this->onRefresh)($this->tokens);
+
+            return $this->tokens;
+        };
+        $this->tokens = null === $this->aroundRefresh ? $refresh($this->tokens) : ($this->aroundRefresh)($this->tokens, $refresh);
         if (!$this->isAccessTokenUsable()) {
             throw new UnexpectedResponseException('The token response has an access token with a character outside visible ASCII.');
         }
