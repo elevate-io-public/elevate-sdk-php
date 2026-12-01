@@ -6,11 +6,20 @@ namespace Elevate\Tests;
 
 use Elevate\Config;
 use Elevate\Exception\InvalidConfigException;
+use Elevate\RetryPolicy;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class ConfigTest extends TestCase
 {
+    public function testRetriesThreeTimesByDefaultAndTakesAnotherPolicy(): void
+    {
+        $policy = new RetryPolicy(retries: 0);
+
+        self::assertSame(3, (new Config('client-id', Keys::ecPrivateKey(), 'key-id'))->retryPolicy->retries);
+        self::assertSame($policy, (new Config('client-id', Keys::ecPrivateKey(), 'key-id', retryPolicy: $policy))->retryPolicy);
+    }
+
     public function testDefaultsToTheProductionAuthorizationServer(): void
     {
         $config = new Config('client-id', Keys::ecPrivateKey(), 'key-id');

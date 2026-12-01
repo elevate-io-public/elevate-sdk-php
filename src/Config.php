@@ -22,16 +22,20 @@ final readonly class Config
     /** The JWS algorithm that the private key signs with: RS256 or ES256. */
     public string $signingAlgorithm;
 
+    public RetryPolicy $retryPolicy;
+
     /** Wrapped so that serialize throws and var_export and an array cast omit the key. */
     private \SensitiveParameterValue $privateKey;
 
     /**
-     * @param string $clientId   the OAuth2 client id that elevate.io issued
-     * @param string $privateKey the PEM-encoded RSA or P-256 private key whose public key the client's JWKS URL serves
-     * @param string $keyId      the `kid` of that key in the JWKS
-     * @param string $authUrl    the elevate.io authorization server, production by default: an https URL, or an http
-     *                           URL of `localhost`, `127.0.0.1` or `[::1]`
-     * @param string $apiUrl     the elevate.io API, production by default, with the same rule
+     * @param string           $clientId    the OAuth2 client id that elevate.io issued
+     * @param string           $privateKey  the PEM-encoded RSA or P-256 private key whose public key the client's JWKS URL serves
+     * @param string           $keyId       the `kid` of that key in the JWKS
+     * @param string           $authUrl     the elevate.io authorization server, production by default: an https URL, or
+     *                                      an http URL of `localhost`, `127.0.0.1` or `[::1]`
+     * @param string           $apiUrl      the elevate.io API, production by default, with the same rule
+     * @param RetryPolicy|null $retryPolicy how `ApiClient` and `MediaFileUpload` send a failed request again; three
+     *                                      retries when it is null
      */
     public function __construct(
         public string $clientId,
@@ -40,6 +44,7 @@ final readonly class Config
         public string $keyId,
         string $authUrl = self::PRODUCTION_AUTH_URL,
         string $apiUrl = self::PRODUCTION_API_URL,
+        ?RetryPolicy $retryPolicy = null,
     ) {
         if ('' === $clientId) {
             throw new InvalidConfigException('The client id is empty.');
@@ -60,6 +65,7 @@ final readonly class Config
         $this->signingAlgorithm = self::signingAlgorithmOf($key);
         $this->privateKey = new \SensitiveParameterValue($privateKey);
 
+        $this->retryPolicy = $retryPolicy ?? new RetryPolicy();
         $this->authUrl = rtrim($authUrl, '/');
         $this->apiUrl = rtrim($apiUrl, '/');
     }
