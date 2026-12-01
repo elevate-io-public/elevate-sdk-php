@@ -59,10 +59,13 @@ final class Transport
      * @param array<string, string>               $pathParameters
      * @param array<string, string|int|bool|null> $query
      * @param class-string<T>|null                $responseClass
+     * @param bool                                $isIdempotent   whether a second copy of the request has no further
+     *                                                            effect: the transport then sends it again after any
+     *                                                            failure, as it does a GET request
      *
      * @return ($responseClass is null ? null : T)
      */
-    public function call(string $method, string $path, array $pathParameters, array $query, ?Model $body, ?string $responseClass): ?Model
+    public function call(string $method, string $path, array $pathParameters, array $query, ?Model $body, ?string $responseClass, bool $isIdempotent = false): ?Model
     {
         foreach ($pathParameters as $name => $value) {
             // Refuses a value that changes the route: an empty segment, or a dot segment that a server resolves.
@@ -93,11 +96,11 @@ final class Transport
             $this->refresh();
             $refreshed = true;
         }
-        $response = $this->send($request);
+        $response = $this->send($request, $isIdempotent);
         // Refreshes once on a 401: elevate.io can end an access token before its expiry.
         if (401 === $response->statusCode && !$refreshed) {
             $this->refresh();
-            $response = $this->send($request);
+            $response = $this->send($request, $isIdempotent);
         }
 
         $statusCode = $response->statusCode;
@@ -138,13 +141,13 @@ final class Transport
         return ['apiUrl' => $this->config->apiUrl];
     }
 
-    private function send(Request $request): Response
+    private function send(Request $request, bool $isIdempotent): Response
     {
         $authorized = $request->withHeader('Authorization', 'Bearer '.$this->tokens->accessToken);
         try {
             return Retrier::send(
                 $this->config->retryPolicy,
-                'GET' === $request->method,
+                'GET' === $request->method || $isIdempotent,
                 fn (): Response => $this->httpClient->send($authorized),
             );
         } catch (HttpClientException $exception) {

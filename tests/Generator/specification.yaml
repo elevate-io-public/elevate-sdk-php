@@ -86,6 +86,7 @@ paths:
       - $ref: '#/components/parameters/ShelfId'
     delete:
       operationId: removeBook
+      x-elevate-idempotent: true
       tags: [shelves, extra]
       parameters:
         - in: path

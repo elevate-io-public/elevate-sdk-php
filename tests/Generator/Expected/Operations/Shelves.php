@@ -29,6 +29,6 @@ final readonly class Shelves
      */
     public function removeBook(string $shelfId, string $bookId): void
     {
-        $this->transport->call('DELETE', '/v1/shelves/{shelfId}/books/{bookId}', ['shelfId' => $shelfId, 'bookId' => $bookId], [], null, null);
+        $this->transport->call('DELETE', '/v1/shelves/{shelfId}/books/{bookId}', ['shelfId' => $shelfId, 'bookId' => $bookId], [], null, null, isIdempotent: true);
     }
 }

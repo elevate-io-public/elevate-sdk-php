@@ -8,6 +8,7 @@ use Elevate\Api\Transport;
 use Elevate\Auth\Tokens;
 use Elevate\Config;
 use Elevate\Exception\ApiException;
+use Elevate\Exception\TransportException;
 use Elevate\Exception\UnexpectedResponseException;
 use Elevate\Exception\ValidationException;
 use Elevate\RetryPolicy;
@@ -47,14 +48,7 @@ final class TransportTest extends TestCase
     protected function setUp(): void
     {
         $this->httpClient = new RecordingHttpClient();
-        $clock = FixedClock::at(self::NOW);
-        $this->client = new FixtureClient(new Transport(
-            new Config('client-id', Keys::ecPrivateKey(), 'key-id', 'https://auth.example.test', 'https://api.example.test', new RetryPolicy(retries: 0)),
-            new Tokens('the-access-token', 'the-refresh-token', $clock->now()->modify('+1 hour'), ['books:read']),
-            static function (Tokens $tokens): void {},
-            $this->httpClient,
-            $clock,
-        ));
+        $this->client = $this->client(new RetryPolicy(retries: 0));
     }
 
     public function testSendsTheQueryParametersThatHaveAValue(): void
@@ -157,6 +151,31 @@ final class TransportTest extends TestCase
         $request = $this->httpClient->requests[0];
         self::assertSame('DELETE', $request->method);
         self::assertSame('https://api.example.test/v1/shelves/a%2Fb/books/c%3Fd', $request->url);
+    }
+
+    public function testSendsAnIdempotentOperationAgainAfterAFailure(): void
+    {
+        $client = $this->client(new RetryPolicy(2, 0.0));
+        $this->httpClient->willReturn(503, '');
+        $this->httpClient->willReturn(204, '');
+
+        $client->shelves->removeBook(self::SHELF_ID, self::BOOK['id']);
+
+        self::assertCount(2, $this->httpClient->requests);
+    }
+
+    public function testSendsAnOperationThatWritesOnceWithoutTheIdempotencyMark(): void
+    {
+        $client = $this->client(new RetryPolicy(2, 0.0));
+        $this->httpClient->willReturn(503, '');
+
+        try {
+            $client->books->addBook(self::SHELF_ID, new NewBook('Notes', Genre::Fiction));
+            self::fail('The call did not throw.');
+        } catch (TransportException $exception) {
+            self::assertSame(503, $exception->statusCode);
+            self::assertCount(1, $this->httpClient->requests);
+        }
     }
 
     public function testWritesAnEmptyMapAsAJsonObject(): void
@@ -311,5 +330,18 @@ final class TransportTest extends TestCase
         $this->expectExceptionMessage('"'.$path.'"');
 
         $this->client->books->listBooks(self::SHELF_ID, Genre::NonFiction);
+    }
+
+    private function client(RetryPolicy $retryPolicy): FixtureClient
+    {
+        $clock = FixedClock::at(self::NOW);
+
+        return new FixtureClient(new Transport(
+            new Config('client-id', Keys::ecPrivateKey(), 'key-id', 'https://auth.example.test', 'https://api.example.test', $retryPolicy),
+            new Tokens('the-access-token', 'the-refresh-token', $clock->now()->modify('+1 hour'), ['books:read']),
+            static function (Tokens $tokens): void {},
+            $this->httpClient,
+            $clock,
+        ));
     }
 }

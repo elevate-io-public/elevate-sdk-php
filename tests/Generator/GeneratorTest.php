@@ -68,6 +68,7 @@ final class GeneratorTest extends TestCase
         yield 'a oneOf schema without a discriminator' => [$returns($reference('Thing')), ['Thing' => ['type' => 'object', 'properties' => ['part' => $reference('Part')]], 'Part' => ['oneOf' => [$reference('Other')]], 'Other' => ['type' => 'object']], 'discriminator of Part maps no value to Other'];
         yield 'an enum value that makes no case name' => [['parameters' => [['in' => 'query', 'name' => 'format', 'schema' => $reference('Format')]]], ['Format' => ['type' => 'string', 'enum' => ['e-book']]], 'value e-book of the enum Format'];
         yield 'two enum values with one case name' => [['parameters' => [['in' => 'query', 'name' => 'format', 'schema' => $reference('Format')]]], ['Format' => ['type' => 'string', 'enum' => ['DONE', 'done']]], 'make the case name Done'];
+        yield 'an idempotency mark that is not a boolean' => [['x-elevate-idempotent' => 'yes'], [], 'x-elevate-idempotent of getThing is not a boolean'];
         yield 'a reference without a target' => [$returns($reference('Missing')), [], 'has no target'];
     }
 
