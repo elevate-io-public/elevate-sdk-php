@@ -14,6 +14,14 @@ if ('/redirect' === parse_url($uri, \PHP_URL_PATH)) {
     return;
 }
 
+if ('/cut-short' === parse_url($uri, \PHP_URL_PATH)) {
+    // Declares more bytes than it sends: the server then closes the connection early.
+    header('Content-Length: 100');
+    echo 'short';
+
+    return;
+}
+
 http_response_code(is_numeric($query['status'] ?? null) ? (int) $query['status'] : 200);
 header('Content-Type: application/json');
 header('ETag: "the-etag"');

@@ -9,6 +9,9 @@ namespace Elevate\Http;
  */
 final readonly class CurlHttpClient implements HttpClient
 {
+    // The curl errors of a request that never left: no proxy or host resolved, no connection, no TLS handshake.
+    private const array CONNECT_ERRORS = [\CURLE_COULDNT_RESOLVE_PROXY, \CURLE_COULDNT_RESOLVE_HOST, \CURLE_COULDNT_CONNECT, \CURLE_SSL_CONNECT_ERROR];
+
     public function __construct(
         private int $timeoutSeconds = 30,
         private int $connectTimeoutSeconds = 10,
@@ -18,14 +21,14 @@ final readonly class CurlHttpClient implements HttpClient
     public function send(#[\SensitiveParameter] Request $request): Response
     {
         if ('' === $request->method || '' === $request->url) {
-            throw new HttpClientException('The request has no method or no URL.');
+            throw new InvalidRequestException('The request has no method or no URL.');
         }
         // Stops curl from waiting for "100 Continue" before it sends a body over 1024 bytes.
         $headers = ['Expect:'];
         foreach ($request->headers as $name => $value) {
             // Refuses a line break: it would add a header to the request.
             if (1 === preg_match('/[\r\n]/', $name.$value)) {
-                throw new HttpClientException(\sprintf('The request header "%s" contains a line break.', addcslashes($name, "\r\n")));
+                throw new InvalidRequestException(\sprintf('The request header "%s" contains a line break.', addcslashes($name, "\r\n")));
             }
             $headers[] = $name.': '.$value;
         }
@@ -60,7 +63,7 @@ final readonly class CurlHttpClient implements HttpClient
 
         $body = curl_exec($handle);
         if (!\is_string($body)) {
-            throw new HttpClientException(\sprintf('%s (curl error %d)', curl_error($handle), curl_errno($handle)));
+            throw new HttpClientException(\sprintf('%s (curl error %d)', curl_error($handle), curl_errno($handle)), isConnectFailure: \in_array(curl_errno($handle), self::CONNECT_ERRORS, true));
         }
 
         return new Response(curl_getinfo($handle, \CURLINFO_RESPONSE_CODE), $responseHeaders, $body);
@@ -76,7 +79,7 @@ final readonly class CurlHttpClient implements HttpClient
             return '' === $request->body ? [] : [\CURLOPT_POSTFIELDS => $request->body];
         }
         if (0 !== fseek($file->handle, $file->offset)) {
-            throw new HttpClientException('The file of the request body does not seek.');
+            throw new InvalidRequestException('The file of the request body does not seek.');
         }
         $left = $file->length;
 

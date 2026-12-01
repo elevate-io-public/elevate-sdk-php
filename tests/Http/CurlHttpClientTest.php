@@ -7,6 +7,7 @@ namespace Elevate\Tests\Http;
 use Elevate\Http\CurlHttpClient;
 use Elevate\Http\FileRange;
 use Elevate\Http\HttpClientException;
+use Elevate\Http\InvalidRequestException;
 use Elevate\Http\Request;
 use PHPUnit\Framework\TestCase;
 
@@ -133,12 +134,26 @@ final class CurlHttpClientTest extends TestCase
         self::assertSame(302, $response->statusCode);
     }
 
-    public function testThrowsWhenNoResponseArrives(): void
+    public function testReportsAFailureToConnect(): void
     {
-        $this->expectException(HttpClientException::class);
-        $this->expectExceptionMessageMatches('/curl error \d+/');
+        try {
+            (new CurlHttpClient())->send(new Request('GET', 'http://127.0.0.1:'.self::freePort().'/'));
+            self::fail('The client did not throw.');
+        } catch (HttpClientException $exception) {
+            self::assertMatchesRegularExpression('/curl error \d+/', $exception->getMessage());
+            self::assertTrue($exception->isConnectFailure);
+        }
+    }
 
-        (new CurlHttpClient())->send(new Request('GET', 'http://127.0.0.1:'.self::freePort().'/'));
+    public function testReportsAResponseThatEndsEarlyAsAnotherFailure(): void
+    {
+        try {
+            (new CurlHttpClient())->send(new Request('GET', self::$baseUrl.'/cut-short'));
+            self::fail('The client did not throw.');
+        } catch (HttpClientException $exception) {
+            self::assertMatchesRegularExpression('/curl error \d+/', $exception->getMessage());
+            self::assertFalse($exception->isConnectFailure);
+        }
     }
 
     public function testRefusesAnotherProtocol(): void
@@ -148,12 +163,19 @@ final class CurlHttpClientTest extends TestCase
         (new CurlHttpClient())->send(new Request('GET', 'file:///etc/hostname'));
     }
 
+    public function testRefusesARequestWithoutAMethod(): void
+    {
+        $this->expectException(InvalidRequestException::class);
+
+        (new CurlHttpClient())->send(new Request('', self::$baseUrl.'/'));
+    }
+
     public function testRefusesAHeaderWithALineBreakAndKeepsItsValueOutOfTheMessage(): void
     {
         try {
             (new CurlHttpClient())->send(new Request('GET', self::$baseUrl.'/', ['Authorization' => "Bearer the-token\r\nX-Injected: 1"]));
             self::fail('The client did not throw.');
-        } catch (HttpClientException $exception) {
+        } catch (InvalidRequestException $exception) {
             self::assertStringContainsString('Authorization', $exception->getMessage());
             self::assertStringNotContainsString('the-token', $exception->getMessage());
         }
