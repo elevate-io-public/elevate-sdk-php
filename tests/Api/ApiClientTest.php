@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Elevate\Tests\Api;
 
 use Elevate\Api\ApiClient;
+use Elevate\Api\Model\CompletedPart;
+use Elevate\Api\Model\CompleteMediaIngestRequest;
 use Elevate\Api\Model\CreateProjectRequest;
 use Elevate\Auth\Tokens;
 use Elevate\Config;
@@ -501,6 +503,18 @@ final class ApiClientTest extends TestCase
             self::assertSame(429, $exception->statusCode);
             self::assertCount(3, $this->httpClient->requests);
         }
+    }
+
+    public function testSendsACallThatTheSpecificationMarksAsIdempotentAgainAfterAFailure(): void
+    {
+        $apiClient = $this->retryingApiClient();
+        $this->httpClient->willReturn(503, '');
+        $this->httpClient->willThrow(new HttpClientException('connection reset'));
+        $this->httpClient->willReturn(204, '');
+
+        $apiClient->media->completeMediaIngest(self::TEAM_ID, 'aee01c1c-2967-45e3-91a4-6e5f23d5563c', new CompleteMediaIngestRequest([new CompletedPart(1, '"one"')]));
+
+        self::assertCount(3, $this->httpClient->requests);
     }
 
     private function retryingApiClient(): ApiClient
