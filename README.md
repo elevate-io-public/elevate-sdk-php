@@ -167,7 +167,8 @@ fclose($handle);
 - When elevate.io holds the whole file, `upload()` only completes the ingest and returns its status.
 - Open a remote stream again from its first byte to resume. The upload reads past the parts that elevate.io holds,
   so it downloads those bytes again.
-- When a call of `resume()` or `upload()` throws a `TransportException`, call it again.
+- When a call of `resume()` or `upload()` throws a `TransportException`, call it again. The upload has then already
+  sent the request again as [Retries](#retries) describes.
 - A part URL expires after some hours. The upload then requests fresh URLs and sends the chunk again.
 - `resume()` throws an `ApiException` where `isNotResumable()` is true when elevate.io no longer holds the upload, or
   the ingest is already complete. Read the ingest status to tell the two apart. See [Errors](#errors).
@@ -189,6 +190,33 @@ $status->failure?->actionUrl;  // show the link to the user when it is set
 
 - The status can stay `AWAITING_UPLOAD` for a short time after the upload.
 - Read the status every few seconds until it is `IngestStatus::Completed->value` or `IngestStatus::Failed->value`.
+
+## Retries
+
+`ApiClient` and `MediaFileUpload` send a failed request again. The `RetryPolicy` of the `Config` says how often and
+how long they wait:
+
+```php
+use Elevate\RetryPolicy;
+
+$config = new Config($clientId, $privateKey, $keyId, retryPolicy: new RetryPolicy(retries: 5, maxDelaySeconds: 30.0));
+```
+
+- By default the SDK retries three times. It waits one second before the first retry and doubles the wait each time,
+  up to 60 seconds. It moves each wait at random by up to half, so that clients do not retry together.
+- `new RetryPolicy(retries: 0)` sends each request once.
+
+| Request | Sent again after |
+| --- | --- |
+| A call that reads, a call that the specification marks as idempotent (`completeMediaIngest` and `createMediaIngestPartUrls`), and a part of an upload | A failure in transit, or a status of 429, 500, 502, 503 or 504 |
+| Any other call that writes, such as `createProject` or `initMediaIngest` | A failure to connect, or a status of 429. elevate.io may have acted on the request after any other failure. |
+
+- When a response carries a `Retry-After` header, the SDK waits at least that long before the retry. When the header
+  asks for more than `maxDelaySeconds`, the SDK does not retry and the call throws.
+- The SDK does not retry a token request. See [Errors](#errors).
+- `MediaFileUpload` allows each attempt to send a part one hour. With the default policy, a call of `nextChunk()` can
+  therefore last about four hours before it throws.
+- Your own `HttpClient` marks a failure to connect with the `isConnectFailure` argument of `HttpClientException`.
 
 ## Refresh from several processes
 
@@ -244,7 +272,7 @@ Every exception implements `Elevate\Exception\ElevateException`.
 | `TokenRequestException` | elevate.io refused the token request. `error` holds the OAuth2 error code and `statusCode` the HTTP status. | <ul><li>`isInvalidGrant()` on a refresh: the connection is revoked. Discard the refresh token and offer a reconnect.</li></ul> |
 | `ApiException` | The API refused the request. `errorCode` holds the error code and `statusCode` the HTTP status. | <ul><li>`isNotGranted()`: the connection does not cover the resource, or the user revoked it. Keep the refresh token until a refresh fails with `isInvalidGrant()`.</li><li>`isPlanNotEligible()`: tell the user and keep the refresh token.</li><li>`isInvalidToken()`: report it to elevate.io.</li><li>`isNotResumable()`: read the ingest status. When it stays `AWAITING_UPLOAD`, start a new upload of the whole file.</li><li>Show `actionUrl` to the user when it is set.</li></ul> |
 | `ValidationException` | The request is invalid. `errors` holds the `path` and the `code` of each invalid part. | Correct the request. |
-| `TransportException` | The request failed in transit, or elevate.io failed with a status of 500 or more. `statusCode` holds the HTTP status, or null without a response. | <ul><li>Retry an API call that reads with backoff. A call that writes may have taken effect: check before sending it again.</li><li>Retry a refresh within 60 seconds, with the same refresh token.</li><li>Do not retry a code exchange: start a new authorization.</li></ul> |
+| `TransportException` | The request failed in transit, or elevate.io failed with a status of 500 or more. `statusCode` holds the HTTP status, or null without a response. | <ul><li>The SDK has already sent a call that reads again, an idempotent call and a part of an upload, as [Retries](#retries) describes.</li><li>The SDK sends any other call that writes once, unless the connection failed. Such a call may have taken effect: check before sending it again.</li><li>In an upload, call `upload()` again, or resume the upload later.</li><li>Retry a refresh within 60 seconds, with the same refresh token.</li><li>Do not retry a code exchange: start a new authorization.</li></ul> |
 | `UnexpectedResponseException` | The SDK cannot read the response. `statusCode` holds the HTTP status. | Report it to elevate.io. |
 
 ## Examples
