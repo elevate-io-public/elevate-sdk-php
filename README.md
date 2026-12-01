@@ -45,6 +45,10 @@ $request = $tokenClient->authorizationRequest($redirectUri, ['select:team', 'tea
 ```
 
 - `select:team` asks the user to choose a team to connect.
+- Only the owner of a team can connect it, and a team has one owner. The owner cannot choose a team that they have
+  already connected: elevate.io shows it as "Already connected.".
+- `$apiClient->auth->revokeGrant()` ends the connection of the tokens that call it, and no other. The user can then
+  connect the team again.
 - The SDK adds the `openid` and `offline_access` scopes, PKCE and the `state` value.
 
 ## Exchange the authorization code
