@@ -21,10 +21,17 @@ final class ApiClient extends Operations
     private readonly Transport $transport;
 
     /**
-     * @param Tokens                 $tokens    the stored tokens of the connection; an access token that is empty or
-     *                                          outside visible ASCII counts as expired
-     * @param \Closure(Tokens): void $onRefresh stores the tokens of each refresh in place of the previous ones; the
-     *                                          previous refresh token stops working after 60 seconds
+     * To refresh a connection in one process at a time, pass `$aroundRefresh`. Take a lock in it and read the stored
+     * tokens. Return them when another process has replaced the tokens that the client holds. Otherwise return
+     * `$refresh($storedTokens)`, which refreshes and calls `$onRefresh`.
+     *
+     * @param Tokens                                                    $tokens        the stored tokens of the connection; an access token that is empty
+     *                                                                                 or outside visible ASCII counts as expired
+     * @param \Closure(Tokens): void                                    $onRefresh     stores the tokens of each refresh in place of the previous ones;
+     *                                                                                 the previous refresh token stops working after 60 seconds
+     * @param (\Closure(Tokens, \Closure(Tokens): Tokens): Tokens)|null $aroundRefresh runs in place of each refresh, with the tokens that the client
+     *                                                                                 holds and the `$refresh` function; the client then holds the
+     *                                                                                 tokens that it returns
      */
     public function __construct(
         private readonly Config $config,
@@ -33,6 +40,7 @@ final class ApiClient extends Operations
         \Closure $onRefresh,
         ?HttpClient $httpClient = null,
         ?Clock $clock = null,
+        ?\Closure $aroundRefresh = null,
     ) {
         $this->transport = new Transport(
             $config,
@@ -40,6 +48,7 @@ final class ApiClient extends Operations
             $onRefresh,
             $httpClient ?? new CurlHttpClient(),
             $clock ?? new SystemClock(),
+            $aroundRefresh,
         );
         parent::__construct($this->transport);
     }

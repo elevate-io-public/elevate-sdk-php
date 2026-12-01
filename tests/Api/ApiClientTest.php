@@ -389,6 +389,41 @@ final class ApiClientTest extends TestCase
         }
     }
 
+    public function testSendsTheTokensThatTheFunctionAroundTheRefreshReturnsWithoutARefresh(): void
+    {
+        $stored = new Tokens('other-access-token', 'other-refresh-token', new \DateTimeImmutable('@'.(self::NOW + 3600)), ['teams:read']);
+        $held = [];
+        $apiClient = $this->apiClient(self::tokens(secondsToExpiry: 0), static function (Tokens $tokens, \Closure $refresh) use ($stored, &$held): Tokens {
+            $held[] = $tokens;
+
+            return $stored;
+        });
+        $this->httpClient->willReturnJson(200, self::TEAM);
+
+        $apiClient->teams->getTeam(self::TEAM_ID);
+
+        self::assertSame('the-refresh-token', $held[0]->refreshToken);
+        self::assertCount(1, $this->httpClient->requests);
+        self::assertSame('Bearer other-access-token', $this->httpClient->requests[0]->headers['Authorization']);
+        self::assertSame([], $this->stored);
+        self::assertSame($stored, $apiClient->tokens());
+    }
+
+    public function testRefreshesFromTheTokensThatTheFunctionAroundTheRefreshPasses(): void
+    {
+        $stored = new Tokens('stored-access-token', 'stored-refresh-token', new \DateTimeImmutable('@'.self::NOW), ['teams:read']);
+        $apiClient = $this->apiClient(self::tokens(secondsToExpiry: 0), static fn (Tokens $tokens, \Closure $refresh): Tokens => $refresh($stored));
+        $this->httpClient->willReturnJson(200, self::tokenResponse());
+        $this->httpClient->willReturnJson(200, self::TEAM);
+
+        $apiClient->teams->getTeam(self::TEAM_ID);
+
+        parse_str($this->httpClient->requests[0]->body, $form);
+        self::assertSame('stored-refresh-token', $form['refresh_token']);
+        self::assertSame('new-refresh-token', $this->stored[0]->refreshToken);
+        self::assertSame('Bearer new-access-token', $this->httpClient->requests[1]->headers['Authorization']);
+    }
+
     public function testOmitsTheTokensFromDebugOutput(): void
     {
         $output = print_r($this->apiClient, true);
@@ -397,7 +432,10 @@ final class ApiClientTest extends TestCase
         self::assertStringNotContainsString('the-refresh-token', $output);
     }
 
-    private function apiClient(#[\SensitiveParameter] Tokens $tokens): ApiClient
+    /**
+     * @param (\Closure(Tokens, \Closure(Tokens): Tokens): Tokens)|null $aroundRefresh
+     */
+    private function apiClient(#[\SensitiveParameter] Tokens $tokens, ?\Closure $aroundRefresh = null): ApiClient
     {
         return new ApiClient(
             self::$config,
@@ -405,6 +443,7 @@ final class ApiClientTest extends TestCase
             function (Tokens $tokens): void { $this->stored[] = $tokens; },
             $this->httpClient,
             FixedClock::at(self::NOW),
+            $aroundRefresh,
         );
     }
 

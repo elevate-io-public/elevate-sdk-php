@@ -85,6 +85,28 @@ final class RefreshTest extends SystemTestCase
         self::assertSame(['getTeam', 'getTeam'], $this->elevate->operations());
     }
 
+    public function testTwoClientsOfOneConnectionRefreshOnceThroughTheFunctionAroundTheRefresh(): void
+    {
+        $tokens = $this->connect()->tokens;
+        // Returns the stored tokens when another client has replaced those that this client holds.
+        $aroundRefresh = function (Tokens $held, \Closure $refresh) use ($tokens): Tokens {
+            /** @var \Closure(Tokens): Tokens $refresh */
+            $stored = [] === $this->stored ? $tokens : $this->stored[array_key_last($this->stored)];
+
+            return $stored->refreshToken === $held->refreshToken ? $refresh($stored) : $stored;
+        };
+        $first = $this->apiClient($tokens, aroundRefresh: $aroundRefresh);
+        $second = $this->apiClient($tokens, aroundRefresh: $aroundRefresh);
+
+        $this->elevate->advance(self::LIFETIME);
+        $first->teams->getTeam(self::TEAM_ID);
+        $this->elevate->advance(FakeElevate::REFRESH_GRACE_SECONDS + 1);
+
+        self::assertSame(FakeElevate::TEAM_NAME, $second->teams->getTeam(self::TEAM_ID)->name);
+        self::assertCount(1, $this->stored);
+        self::assertSame($this->stored[0], $second->tokens());
+    }
+
     public function testRefreshesAgainWithin60SecondsOfALostRefreshResponse(): void
     {
         $apiClient = $this->apiClientAfterALostRefreshResponse();

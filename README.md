@@ -81,10 +81,45 @@ $team->name;
   with the new tokens.
 - The function must store the tokens before it returns: the previous refresh token stops working after 60 seconds.
   If the function throws, read the tokens from `$apiClient->tokens()`.
-- Run one refresh at a time for each connection.
+- Run one refresh at a time for each connection. See [Refresh from several processes](#refresh-from-several-processes).
 - A failed refresh throws from the call. See [Errors](#errors).
 - A response holds an enum value as a string, so that a new value in the API does not break the SDK. Compare it as
   in `$status->status === IngestStatus::Completed->value`.
+
+## Refresh from several processes
+
+A refresh token works once, and elevate.io accepts it for 60 seconds more:
+
+- Within the 60 seconds, each refresh with it returns another pair of tokens, and every pair works.
+- After the 60 seconds, a refresh with it fails with `invalid_grant` and ends the connection. No refresh token of the
+  connection works again, and the user must reconnect.
+
+Two processes that refresh one connection with the same refresh token more than 60 seconds apart therefore lose the
+connection.
+
+To refresh in one process at a time, pass `aroundRefresh` to `ApiClient`. It runs in place of each refresh:
+
+```php
+$apiClient = new ApiClient($config, $storedTokens, $onRefresh, aroundRefresh: function (
+    #[\SensitiveParameter] Tokens $held,
+    \Closure $refresh,
+) use ($store, $lock): Tokens {
+    $lock->acquire();
+    try {
+        $stored = $store->read($userId, $teamId);
+
+        return $stored->refreshToken === $held->refreshToken ? $refresh($stored) : $stored;
+    } finally {
+        $lock->release();
+    }
+});
+```
+
+- `$held` holds the tokens that the client has. `$refresh` refreshes from the tokens that you pass, calls the
+  `$onRefresh` function with the new tokens and returns them.
+- Read the stored tokens inside the lock. When another process has replaced them, return them: the client then
+  sends them without a refresh.
+- Use a lock that every process of the connection shares, such as a database row lock.
 
 ## Refresh without `ApiClient`
 

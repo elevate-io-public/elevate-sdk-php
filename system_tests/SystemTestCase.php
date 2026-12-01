@@ -89,11 +89,14 @@ abstract class SystemTestCase extends TestCase
         return $this->tokenClient->exchangeCode($query['code'], self::REDIRECT_URI, $request->codeVerifier);
     }
 
-    protected function apiClient(Tokens $tokens, ?Clock $clock = null): ApiClient
+    /**
+     * @param (\Closure(Tokens, \Closure(Tokens): Tokens): Tokens)|null $aroundRefresh
+     */
+    protected function apiClient(Tokens $tokens, ?Clock $clock = null, ?\Closure $aroundRefresh = null): ApiClient
     {
         return new ApiClient($this->config, $tokens, function (Tokens $tokens): void {
             $this->stored[] = $tokens;
-        }, clock: $clock ?? $this->elevate);
+        }, clock: $clock ?? $this->elevate, aroundRefresh: $aroundRefresh);
     }
 
     protected function assertConnectionIsRevoked(ApiClient $apiClient): void
