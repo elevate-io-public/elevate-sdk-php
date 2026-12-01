@@ -16,6 +16,7 @@ use Elevate\Http\HttpClient;
 use Elevate\Http\HttpClientException;
 use Elevate\Http\Request;
 use Elevate\Http\Response;
+use Elevate\Http\Retrier;
 
 /**
  * Sends the requests of the generated operations for one connection: it adds the access token, refreshes it when it
@@ -139,8 +140,13 @@ final class Transport
 
     private function send(Request $request): Response
     {
+        $authorized = $request->withHeader('Authorization', 'Bearer '.$this->tokens->accessToken);
         try {
-            return $this->httpClient->send($request->withHeader('Authorization', 'Bearer '.$this->tokens->accessToken));
+            return Retrier::send(
+                $this->config->retryPolicy,
+                'GET' === $request->method,
+                fn (): Response => $this->httpClient->send($authorized),
+            );
         } catch (HttpClientException $exception) {
             // Leaves the cause out of the chain: its trace holds the request, which carries the access token.
             throw new TransportException(\sprintf('The API request failed in transit: %s (%s).', $exception->getMessage(), $exception::class));

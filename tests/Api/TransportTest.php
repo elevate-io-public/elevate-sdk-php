@@ -10,6 +10,7 @@ use Elevate\Config;
 use Elevate\Exception\ApiException;
 use Elevate\Exception\UnexpectedResponseException;
 use Elevate\Exception\ValidationException;
+use Elevate\RetryPolicy;
 use Elevate\Tests\FixedClock;
 use Elevate\Tests\Generator\Expected\Model\Author;
 use Elevate\Tests\Generator\Expected\Model\BookList;
@@ -48,7 +49,7 @@ final class TransportTest extends TestCase
         $this->httpClient = new RecordingHttpClient();
         $clock = FixedClock::at(self::NOW);
         $this->client = new FixtureClient(new Transport(
-            new Config('client-id', Keys::ecPrivateKey(), 'key-id', 'https://auth.example.test', 'https://api.example.test'),
+            new Config('client-id', Keys::ecPrivateKey(), 'key-id', 'https://auth.example.test', 'https://api.example.test', new RetryPolicy(retries: 0)),
             new Tokens('the-access-token', 'the-refresh-token', $clock->now()->modify('+1 hour'), ['books:read']),
             static function (Tokens $tokens): void {},
             $this->httpClient,

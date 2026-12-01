@@ -16,6 +16,7 @@ use Elevate\Exception\UnexpectedResponseException;
 use Elevate\Exception\ValidationException;
 use Elevate\Http\HttpClientException;
 use Elevate\Http\Request;
+use Elevate\RetryPolicy;
 use Elevate\Tests\FixedClock;
 use Elevate\Tests\Keys;
 use Elevate\Tests\RecordingHttpClient;
@@ -794,7 +795,7 @@ final class MediaFileUploadTest extends TestCase
     private function apiClient(): ApiClient
     {
         return new ApiClient(
-            new Config('client-id', Keys::ecPrivateKey(), 'key-id', 'https://auth.example.test', 'https://api.example.test'),
+            new Config('client-id', Keys::ecPrivateKey(), 'key-id', 'https://auth.example.test', 'https://api.example.test', new RetryPolicy(retries: 0)),
             new Tokens('the-access-token', 'the-refresh-token', new \DateTimeImmutable('@'.(self::NOW + 3600)), ['media:write']),
             static function (): void {},
             $this->apiHttpClient,

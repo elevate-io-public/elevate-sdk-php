@@ -11,6 +11,7 @@ use Elevate\Auth\Tokens;
 use Elevate\Clock;
 use Elevate\Config;
 use Elevate\Exception\TokenRequestException;
+use Elevate\RetryPolicy;
 use Elevate\SystemTests\Support\FakeElevateServer;
 use Elevate\Tests\Keys;
 use PHPUnit\Framework\TestCase;
@@ -66,7 +67,7 @@ abstract class SystemTestCase extends TestCase
     protected function start(string $privateKey): void
     {
         $this->elevate = FakeElevateServer::running();
-        $this->config = new Config('client-id', $privateKey, 'key-id', $this->elevate->url, $this->elevate->url);
+        $this->config = new Config('client-id', $privateKey, 'key-id', $this->elevate->url, $this->elevate->url, new RetryPolicy(initialDelaySeconds: 0.0));
         $this->elevate->reset($this->config, Keys::publicKey($privateKey), self::NOW, self::LIFETIME);
         $this->tokenClient = new TokenClient($this->config, clock: $this->elevate);
         $this->stored = [];

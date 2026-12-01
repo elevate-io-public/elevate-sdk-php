@@ -15,6 +15,11 @@ use Elevate\Http\HttpClient;
  * Calls the elevate.io API for one connection, and refreshes that connection's access token when it has to.
  *
  * The Operations class holds the operations of the API, grouped as in `$apiClient->teams->getTeam($teamId)`.
+ *
+ * The client sends a failed request again, as the RetryPolicy of the Config says:
+ * - a call that reads, after a failure in transit and after a status of 429, 500, 502, 503 or 504;
+ * - a call that writes, only after a failure to connect and after a 429. After any other failure elevate.io may have
+ *   acted on it.
  */
 final class ApiClient extends Operations
 {
