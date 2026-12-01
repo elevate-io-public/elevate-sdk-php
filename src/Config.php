@@ -29,9 +29,9 @@ final readonly class Config
      * @param string $clientId   the OAuth2 client id that elevate.io issued
      * @param string $privateKey the PEM-encoded RSA or P-256 private key whose public key the client's JWKS URL serves
      * @param string $keyId      the `kid` of that key in the JWKS
-     * @param string $authUrl    the elevate.io authorization server: an https URL, or an http URL of `localhost`,
-     *                           `127.0.0.1` or `[::1]`
-     * @param string $apiUrl     the elevate.io API, with the same rule
+     * @param string $authUrl    the elevate.io authorization server, production by default: an https URL, or an http
+     *                           URL of `localhost`, `127.0.0.1` or `[::1]`
+     * @param string $apiUrl     the elevate.io API, production by default, with the same rule
      */
     public function __construct(
         public string $clientId,
