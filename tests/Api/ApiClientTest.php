@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Elevate\Tests\Api;
 
 use Elevate\Api\ApiClient;
+use Elevate\Api\Model\CreateProjectRequest;
 use Elevate\Auth\Tokens;
 use Elevate\Config;
 use Elevate\Exception\ApiException;
@@ -13,6 +14,7 @@ use Elevate\Exception\TransportException;
 use Elevate\Exception\UnexpectedResponseException;
 use Elevate\Exception\ValidationException;
 use Elevate\Http\HttpClientException;
+use Elevate\RetryPolicy;
 use Elevate\Tests\FixedClock;
 use Elevate\Tests\Keys;
 use Elevate\Tests\RecordingHttpClient;
@@ -35,7 +37,7 @@ final class ApiClientTest extends TestCase
 
     public static function setUpBeforeClass(): void
     {
-        self::$config = new Config('client-id', Keys::ecPrivateKey(), 'key-id', 'https://auth.example.test', 'https://api.example.test');
+        self::$config = new Config('client-id', Keys::ecPrivateKey(), 'key-id', 'https://auth.example.test', 'https://api.example.test', new RetryPolicy(retries: 0));
     }
 
     protected function setUp(): void
@@ -430,6 +432,86 @@ final class ApiClientTest extends TestCase
 
         self::assertStringNotContainsString('the-access-token', $output);
         self::assertStringNotContainsString('the-refresh-token', $output);
+    }
+
+    public function testSendsACallThatReadsAgainAfterAFailure(): void
+    {
+        $apiClient = $this->retryingApiClient();
+        $this->httpClient->willThrow(new HttpClientException('connection reset'));
+        $this->httpClient->willReturn(503, '');
+        $this->httpClient->willReturnJson(200, self::TEAM);
+
+        self::assertSame('Newsroom', $apiClient->teams->getTeam(self::TEAM_ID)->name);
+        self::assertCount(3, $this->httpClient->requests);
+    }
+
+    public function testReportsTheLastFailureAfterTheRetriesOfThePolicy(): void
+    {
+        $apiClient = $this->retryingApiClient();
+        $this->httpClient->willReturn(503, '');
+        $this->httpClient->willReturn(503, '');
+        $this->httpClient->willReturn(502, '');
+
+        try {
+            $apiClient->teams->getTeam(self::TEAM_ID);
+            self::fail('The call did not throw.');
+        } catch (TransportException $exception) {
+            self::assertSame(502, $exception->statusCode);
+            self::assertCount(3, $this->httpClient->requests);
+        }
+    }
+
+    public function testSendsACallThatWritesOnceWhenElevateMayHaveActedOnIt(): void
+    {
+        $apiClient = $this->retryingApiClient();
+        $this->httpClient->willReturn(503, '');
+
+        try {
+            $apiClient->projects->createProject(self::TEAM_ID, new CreateProjectRequest('Election night'));
+            self::fail('The call did not throw.');
+        } catch (TransportException $exception) {
+            self::assertSame(503, $exception->statusCode);
+            self::assertCount(1, $this->httpClient->requests);
+        }
+    }
+
+    public function testSendsACallThatWritesAgainAfterAFailureToConnect(): void
+    {
+        $apiClient = $this->retryingApiClient();
+        $this->httpClient->willThrow(new HttpClientException('could not connect', isConnectFailure: true));
+        $this->httpClient->willReturn(429, '');
+        $this->httpClient->willReturn(204, '');
+
+        $apiClient->auth->revokeGrant();
+
+        self::assertCount(3, $this->httpClient->requests);
+    }
+
+    public function testReportsA429ThatOutlastsTheRetries(): void
+    {
+        $apiClient = $this->retryingApiClient();
+        $this->httpClient->willReturn(429, '');
+        $this->httpClient->willReturn(429, '');
+        $this->httpClient->willReturn(429, '');
+
+        try {
+            $apiClient->auth->revokeGrant();
+            self::fail('The call succeeded.');
+        } catch (UnexpectedResponseException $exception) {
+            self::assertSame(429, $exception->statusCode);
+            self::assertCount(3, $this->httpClient->requests);
+        }
+    }
+
+    private function retryingApiClient(): ApiClient
+    {
+        return new ApiClient(
+            new Config('client-id', Keys::ecPrivateKey(), 'key-id', 'https://auth.example.test', 'https://api.example.test', new RetryPolicy(2, 0.0)),
+            self::tokens(),
+            static function (): void {},
+            $this->httpClient,
+            FixedClock::at(self::NOW),
+        );
     }
 
     /**
