@@ -3,7 +3,14 @@ info:
   title: elevate public API
   description: |
     The API that integrators call on behalf of elevate users
-  version: 0.4.0
+
+    Idempotency:
+
+    * All read operations are idempotent.
+    * Write operations tagged with `x-elevate-idempotent: true` are idempotent.
+
+    Callers can safely retry all idempotent operations.
+  version: 0.4.1
 tags:
   - name: info
     description: The routes that describe the service
@@ -245,7 +252,9 @@ paths:
       description: |
         Complete the ingest once every part is uploaded. elevate.io then processes the file.
         Poll the ingest status until it is COMPLETED or FAILED.
+        The call is idempotent: a second call for a completed ingest also returns 204.
       operationId: completeMediaIngest
+      x-elevate-idempotent: true
       tags:
         - media
       security:
@@ -311,7 +320,9 @@ paths:
       description: |
         Create fresh presigned URLs for a range of parts.
         Use it when the URLs from ingest-init expire while the upload is in progress.
+        The call is idempotent: the URLs of an earlier call stay valid until they expire.
       operationId: createMediaIngestPartUrls
+      x-elevate-idempotent: true
       tags:
         - media
       security:
