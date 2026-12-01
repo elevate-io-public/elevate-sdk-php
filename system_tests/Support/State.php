@@ -47,6 +47,9 @@ final class State
 
     public int $lostResponses = 0;
 
+    /** The id of the operation whose next response becomes a 503, after the fake acted on the request. */
+    public ?string $failedOperation = null;
+
     public int $sequence = 0;
 
     /**

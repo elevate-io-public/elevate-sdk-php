@@ -196,6 +196,17 @@ final class FakeElevateServer implements Clock
     }
 
     /**
+     * Answers the next request of the operation with a 503, after the fake acted on the request: a gateway in front of
+     * elevate.io failed.
+     */
+    public function failNextResponseOf(string $operationId): void
+    {
+        $this->change(static function (State $state) use ($operationId): void {
+            $state->failedOperation = $operationId;
+        });
+    }
+
+    /**
      * @return list<array{method: string, uri: string, body: string}> every request, in the order of arrival
      */
     public function requests(): array

@@ -317,6 +317,7 @@ final readonly class FakeElevate
                 if (\count($sent) !== self::chunkCount($ingest)) {
                     throw new ContractViolation('The request of completeMediaIngest comes before the storage holds every part.');
                 }
+                // Skips a check of the status: elevate.io answers a second completion as it does the first.
                 $this->state->ingests[$mediaId]['status'] = 'INGESTING';
 
                 return $example;
