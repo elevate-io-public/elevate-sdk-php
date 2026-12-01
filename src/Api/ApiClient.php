@@ -19,7 +19,8 @@ use Elevate\Http\HttpClient;
  * The client sends a failed request again, as the RetryPolicy of the Config says:
  * - a call that reads, after a failure in transit and after a status of 429, 500, 502, 503 or 504;
  * - a call that writes, only after a failure to connect and after a 429. After any other failure elevate.io may have
- *   acted on it.
+ *   acted on it;
+ * - a call that writes and that the specification marks as idempotent, as a call that reads.
  */
 final class ApiClient extends Operations
 {

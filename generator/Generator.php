@@ -14,6 +14,9 @@ final class Generator
 {
     private const array HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete'];
     private const string VERSIONED = '/v1/';
+    // Marks an operation that is not a GET and whose second copy has no further effect. It is an extension of the
+    // elevate.io specification: OpenAPI has no field for it.
+    private const string IDEMPOTENT = 'x-elevate-idempotent';
     private const string NOTICE = 'Generated from the OpenAPI specification. Do not edit it: run `composer generate`.';
 
     /** @var array<string, true> */
@@ -173,6 +176,7 @@ final class Generator
             '['.implode(', ', $query).']',
             $body,
             null === $responseClass ? 'null' : $responseClass.'::class',
+            ...(self::isIdempotent($operationId, $definition) ? ['isIdempotent: true'] : []),
         ]);
         $lines = ['    /**'];
         foreach ([...$documentation, ...([] === $documentation ? [] : [''])] as $line) {
@@ -716,6 +720,16 @@ final class Generator
         if (1 !== preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $name)) {
             throw new GeneratorException("The {$context} named {$name} does not make a PHP variable name.");
         }
+    }
+
+    /**
+     * @param array<string, mixed> $definition
+     */
+    private static function isIdempotent(string $operationId, array $definition): bool
+    {
+        $isIdempotent = $definition[self::IDEMPOTENT] ?? false;
+
+        return \is_bool($isIdempotent) ? $isIdempotent : throw new GeneratorException(\sprintf('The %s of %s is not a boolean.', self::IDEMPOTENT, $operationId));
     }
 
     private static function string(mixed $node, string $context): string
