@@ -21,13 +21,17 @@ $config = new Config(
     clientId: 'the client id that elevate.io issued',
     privateKey: file_get_contents('/path/to/private-key.pem'),
     keyId: 'the kid of that key in your JWKS',
+    authUrl: Config::PRODUCTION_AUTH_URL,   // the default
+    apiUrl: Config::PRODUCTION_API_URL,     // the default
 );
 $tokenClient = new TokenClient($config);
 ```
 
 - The private key is an RSA key or a P-256 key in PEM format.
-- The `authUrl` and `apiUrl` arguments select another environment. Each is an `https` URL. An `http` URL passes only
-  for `localhost`, `127.0.0.1` or `[::1]`, so that the SDK can run against a local test server.
+- The `authUrl` and `apiUrl` arguments select the environment. Without them the SDK calls production. For a test
+  environment, pass the two URLs that elevate.io gave you with the client id.
+- Each is an `https` URL. An `http` URL passes only for `localhost`, `127.0.0.1` or `[::1]`, so that the SDK can run
+  against a local test server.
 - The SDK sends its requests with `curl`. To use your own HTTP client, pass an `Elevate\Http\HttpClient` to
   `TokenClient` and `ApiClient`.
 
