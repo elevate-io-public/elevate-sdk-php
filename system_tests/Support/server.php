@@ -31,11 +31,16 @@ try {
 
     $state = State::load($file);
     $state->requests[] = ['method' => $method, 'uri' => $uri, 'body' => $body];
+    $operations = count($state->operations);
     try {
         $response = (new FakeElevate($state, Specification::pinned()))->receive(new Request($method, $state->url.$uri, $headers, $body));
     } catch (Throwable $exception) {
         $state->violations[] = sprintf('%s %s: %s', $method, $uri, $exception->getMessage());
         $response = new Response(500, ['Content-Type' => 'text/plain'], $exception->getMessage());
+    }
+    if (null !== $state->failedOperation && count($state->operations) > $operations && end($state->operations) === $state->failedOperation) {
+        $state->failedOperation = null;
+        $response = new Response(503, [], '');
     }
     $isLost = $state->lostResponses > 0;
     $state->lostResponses -= $isLost ? 1 : 0;

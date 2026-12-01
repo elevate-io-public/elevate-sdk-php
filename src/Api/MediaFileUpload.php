@@ -21,6 +21,7 @@ use Elevate\Http\HttpClient;
 use Elevate\Http\HttpClientException;
 use Elevate\Http\Request;
 use Elevate\Http\Response;
+use Elevate\Http\Retrier;
 
 /**
  * Uploads one file into a team, chunk by chunk.
@@ -31,6 +32,8 @@ use Elevate\Http\Response;
  *
  * To continue an upload in another process, store `getMediaId()`. Build the upload again with the same file, call
  * `resume()` with the stored media id, then call `upload()` as before.
+ *
+ * The upload sends a failed part again, and a failed ingest-complete call, as the RetryPolicy of the Config says.
  *
  * The upload reads each chunk from the file as it sends it, so PHP does not hold a chunk in memory. From a file that
  * does not seek, such as a remote stream, it first copies each chunk into a temporary stream, which PHP keeps on disk.
@@ -176,6 +179,9 @@ final class MediaFileUpload
      * When a call throws a `TransportException`, call it again: it sends the same chunk again. The last chunk reaches
      * the storage once: a call after it only completes the ingest and reads the status.
      *
+     * The default client allows each attempt to send the chunk one hour. With the default RetryPolicy, a call can
+     * therefore last about four hours before it throws.
+     *
      * @return MediaIngestStatus|false false while the file has more chunks, then the status of the ingest
      *
      * @throws ApiException                `errorCode` is `PAYMENT_REQUIRED` when the user's storage has no room for the file;
@@ -184,7 +190,7 @@ final class MediaFileUpload
      *                                     `sizeBytes`
      * @throws TokenRequestException
      * @throws TransportException          the chunk did not reach the storage, or the completion of the ingest or the
-     *                                     read of its status failed
+     *                                     read of its status failed, after the retries
      * @throws UnexpectedResponseException
      * @throws \LogicException             a call follows the one that returned the status
      */
@@ -337,8 +343,10 @@ final class MediaFileUpload
     {
         $partUrl = $this->partUrls[$partNumber] ?? throw new UnexpectedResponseException(\sprintf('The API returned no URL for part %d.', $partNumber));
         $headers = array_map(static fn (array $values): string => implode(', ', $values), $partUrl->headers);
+        $request = new Request($partUrl->method, $partUrl->url, $headers, file: $chunk);
         try {
-            return $this->httpClient->send(new Request($partUrl->method, $partUrl->url, $headers, file: $chunk));
+            // Sends the part as an idempotent request: the storage replaces a part that it already holds.
+            return Retrier::send($this->apiClient->retryPolicy(), true, fn (): Response => $this->httpClient->send($request));
         } catch (HttpClientException $exception) {
             // Leaves the cause out of the chain: its trace holds the request, which carries the signed URL.
             throw new TransportException(\sprintf('The upload of part %d failed in transit: %s (%s).', $partNumber, $exception->getMessage(), $exception::class));

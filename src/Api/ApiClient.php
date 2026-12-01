@@ -10,6 +10,7 @@ use Elevate\Clock;
 use Elevate\Config;
 use Elevate\Http\CurlHttpClient;
 use Elevate\Http\HttpClient;
+use Elevate\RetryPolicy;
 
 /**
  * Calls the elevate.io API for one connection, and refreshes that connection's access token when it has to.
@@ -65,6 +66,16 @@ final class ApiClient extends Operations
     public function tokens(): Tokens
     {
         return $this->transport->tokens();
+    }
+
+    /**
+     * Returns how the client sends a failed request again.
+     *
+     * @internal
+     */
+    public function retryPolicy(): RetryPolicy
+    {
+        return $this->config->retryPolicy;
     }
 
     /**

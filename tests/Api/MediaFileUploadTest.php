@@ -758,6 +758,55 @@ final class MediaFileUploadTest extends TestCase
         $this->upload->resume(self::MEDIA_ID);
     }
 
+    public function testSendsAPartAndTheCompletionAgainAfterAFailure(): void
+    {
+        $upload = new MediaFileUpload($this->apiClient(new RetryPolicy(2, 0.0)), self::TEAM_ID, new InitMediaIngestRequest('clip.mp4', 4), self::file('aaaa'), $this->storageHttpClient);
+        $this->willStart(sizeBytes: 4);
+        $this->storageHttpClient->willThrow(new HttpClientException('Connection reset'));
+        $this->storageHttpClient->willReturn(503, '<Error><Code>SlowDown</Code></Error>');
+        $this->storageHttpClient->willReturn(200, '', ['ETag' => '"one"']);
+        $this->apiHttpClient->willReturn(503, '');
+        $this->apiHttpClient->willReturn(204, '');
+        $this->apiHttpClient->willReturnJson(200, ['mediaId' => self::MEDIA_ID, 'status' => 'INGESTING']);
+
+        self::assertNotFalse($upload->nextChunk());
+
+        self::assertCount(3, $this->storageHttpClient->requests);
+        self::assertSame(
+            ['/ingest-init', '/ingest-complete', '/ingest-complete', '/ingest-status'],
+            array_map(static fn (Request $request): string => (string) strrchr($request->url, '/'), $this->apiHttpClient->requests),
+        );
+    }
+
+    public function testStartsTheIngestOnceAfterAFailure(): void
+    {
+        $upload = new MediaFileUpload($this->apiClient(new RetryPolicy(2, 0.0)), self::TEAM_ID, new InitMediaIngestRequest('clip.mp4', 4), self::file('aaaa'), $this->storageHttpClient);
+        $this->apiHttpClient->willReturn(503, '');
+
+        try {
+            $upload->getMediaId();
+            self::fail('The upload started.');
+        } catch (TransportException $exception) {
+            self::assertSame(503, $exception->statusCode);
+            self::assertCount(1, $this->apiHttpClient->requests);
+        }
+    }
+
+    public function testRequestsFreshUrlsAgainAfterAFailure(): void
+    {
+        $upload = new MediaFileUpload($this->apiClient(new RetryPolicy(2, 0.0)), self::TEAM_ID, new InitMediaIngestRequest('clip.mp4', 4), self::file('aaaa'), $this->storageHttpClient);
+        $this->willStart(sizeBytes: 4);
+        $this->storageHttpClient->willReturn(403, '');
+        $this->apiHttpClient->willReturn(502, '');
+        $this->willReturnPartUrls(1, 1);
+        $this->storageHttpClient->willReturn(200, '', ['ETag' => '"one"']);
+        $this->apiHttpClient->willReturn(204, '');
+        $this->apiHttpClient->willReturnJson(200, ['mediaId' => self::MEDIA_ID, 'status' => 'INGESTING']);
+
+        self::assertNotFalse($upload->nextChunk());
+        self::assertCount(2, $this->storageHttpClient->requests);
+    }
+
     /**
      * @return array<array-key, mixed>
      */
@@ -792,10 +841,10 @@ final class MediaFileUploadTest extends TestCase
         return new MediaFileUpload($this->apiClient(), self::TEAM_ID, new InitMediaIngestRequest('clip.mp4', 10), $pair[0], $this->storageHttpClient);
     }
 
-    private function apiClient(): ApiClient
+    private function apiClient(?RetryPolicy $retryPolicy = null): ApiClient
     {
         return new ApiClient(
-            new Config('client-id', Keys::ecPrivateKey(), 'key-id', 'https://auth.example.test', 'https://api.example.test', new RetryPolicy(retries: 0)),
+            new Config('client-id', Keys::ecPrivateKey(), 'key-id', 'https://auth.example.test', 'https://api.example.test', $retryPolicy ?? new RetryPolicy(retries: 0)),
             new Tokens('the-access-token', 'the-refresh-token', new \DateTimeImmutable('@'.(self::NOW + 3600)), ['media:write']),
             static function (): void {},
             $this->apiHttpClient,
