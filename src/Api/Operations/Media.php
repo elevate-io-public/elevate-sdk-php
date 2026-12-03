@@ -64,7 +64,6 @@ final readonly class Media
     /**
      * Complete the ingest once every part is uploaded. elevate.io then processes the file.
      * Poll the ingest status until it is COMPLETED or FAILED.
-     * The call is idempotent: a second call for a completed ingest also returns 204.
      * It needs the `media:write` scope.
      *
      * @throws ApiException
@@ -75,7 +74,7 @@ final readonly class Media
      */
     public function completeMediaIngest(string $teamId, string $mediaId, CompleteMediaIngestRequest $body): void
     {
-        $this->transport->call('POST', '/v1/teams/{teamId}/media/{mediaId}/ingest-complete', ['teamId' => $teamId, 'mediaId' => $mediaId], [], $body, null, isIdempotent: true);
+        $this->transport->call('POST', '/v1/teams/{teamId}/media/{mediaId}/ingest-complete', ['teamId' => $teamId, 'mediaId' => $mediaId], [], $body, null);
     }
 
     /**
@@ -97,7 +96,6 @@ final readonly class Media
     /**
      * Create fresh presigned URLs for a range of parts.
      * Use it when the URLs from ingest-init expire while the upload is in progress.
-     * The call is idempotent: the URLs of an earlier call stay valid until they expire.
      * It needs the `media:write` scope.
      *
      * @throws ApiException
@@ -108,6 +106,6 @@ final readonly class Media
      */
     public function createMediaIngestPartUrls(string $teamId, string $mediaId, CreateMediaIngestPartUrlsRequest $body): CreateMediaIngestPartUrlsResponse
     {
-        return $this->transport->call('POST', '/v1/teams/{teamId}/media/{mediaId}/ingest-part-urls', ['teamId' => $teamId, 'mediaId' => $mediaId], [], $body, CreateMediaIngestPartUrlsResponse::class, isIdempotent: true);
+        return $this->transport->call('POST', '/v1/teams/{teamId}/media/{mediaId}/ingest-part-urls', ['teamId' => $teamId, 'mediaId' => $mediaId], [], $body, CreateMediaIngestPartUrlsResponse::class);
     }
 }
