@@ -10,7 +10,7 @@ info:
     * Write operations tagged with `x-elevate-idempotent: true` are idempotent.
 
     Callers can safely retry all idempotent operations.
-  version: 0.4.1
+  version: 0.4.2
 tags:
   - name: info
     description: The routes that describe the service
