@@ -7,7 +7,7 @@ namespace Elevate\Api\Model;
 /**
  * Expect new codes over time.
  * - INGEST_FAILED: elevate.io could not process the file.
- * - SIZE_LIMIT_BREACHED: the file is larger than the team's plan allows.
+ * - SIZE_LIMIT_BREACHED: the file is larger than the team's plan allows. The actionUrl links to the page where the team changes plan.
  *
  * Generated from the OpenAPI specification. Do not edit it: run `composer generate`.
  */
