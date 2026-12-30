@@ -142,7 +142,7 @@ final class RefreshTest extends SystemTestCase
             self::fail('The call succeeded.');
         } catch (TransportException) {
             self::assertSame($tokens, $apiClient->tokens());
-            self::assertSame([], $this->stored);
+            self::assertCount(0, $this->stored);
         }
 
         return $apiClient;
