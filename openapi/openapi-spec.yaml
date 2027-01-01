@@ -10,7 +10,7 @@ info:
     * Write operations tagged with `x-elevate-idempotent: true` are idempotent.
 
     Callers can safely retry all idempotent operations.
-  version: 0.4.1
+  version: 0.4.3
 tags:
   - name: info
     description: The routes that describe the service
@@ -784,7 +784,7 @@ components:
       description: |
         Expect new codes over time.
         - INGEST_FAILED: elevate.io could not process the file.
-        - SIZE_LIMIT_BREACHED: the file is larger than the team's plan allows.
+        - SIZE_LIMIT_BREACHED: the file is larger than the team's plan allows. The actionUrl links to the page where the team changes plan.
       enum:
         - INGEST_FAILED
         - SIZE_LIMIT_BREACHED
